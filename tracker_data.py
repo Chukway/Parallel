@@ -55,6 +55,8 @@ CARDS: tuple[CardDef, ...] = (
     CardDef("archon", "Archon Hunt", "weekly"),
     CardDef("steelpath", "Steel Path reward", "weekly"),
     CardDef("weekly_ticks", "Weekly tick list", "weekly"),
+    CardDef("circuit_schedule_normal", "Normal Circuit (Warframes)", "circuit"),
+    CardDef("circuit_schedule_steel", "Steel Path Circuit (Incarnon weapons)", "circuit"),
     CardDef("eta", "Elite Temporal Archimedea (ETA)", "archimedea"),
     CardDef("eda", "Elite Deep Archimedea (EDA)", "archimedea"),
     CardDef("news", "News", "news"),
@@ -63,7 +65,7 @@ CARDS: tuple[CardDef, ...] = (
 CARD_BY_ID = {card.id: card for card in CARDS}
 
 PAGE_TITLES = {   # in sidebar order
-    "live": "Live", "daily": "Daily", "weekly": "Weekly",
+    "live": "Live", "daily": "Daily", "weekly": "Weekly", "circuit": "The Circuit",
     "archimedea": "Archimedea", "arbitration": "Arbitration", "news": "News",
 }
 
@@ -330,6 +332,80 @@ def circuit_view(ws: WorldState) -> dict | None:
         return None
     groups = {c.get("category"): list(c.get("choices") or []) for c in raw.get("choices", []) or []}
     return {"warframes": groups.get("normal", []), "incarnon": groups.get("hard", [])}
+
+
+# ── The Circuit schedule ────────────────────────────────────────────
+# Both rotations change on Monday 00:00 UTC and then repeat. Lists from the official wiki
+# (wiki.warframe.com/w/The_Circuit); the anchor is a week confirmed against the live game data.
+
+CIRCUIT_ROTATIONS: dict[str, tuple[tuple[str, ...], ...]] = {
+    "normal": (
+        ("Excalibur", "Trinity", "Ember"), ("Loki", "Mag", "Rhino"), ("Ash", "Frost", "Nyx"),
+        ("Saryn", "Vauban", "Nova"), ("Nekros", "Valkyr", "Oberon"), ("Hydroid", "Mirage", "Limbo"),
+        ("Mesa", "Chroma", "Atlas"), ("Ivara", "Inaros", "Titania"), ("Nidus", "Octavia", "Harrow"),
+        ("Gara", "Khora", "Revenant"), ("Garuda", "Baruuk", "Hildryn"),
+    ),
+    "steel": (
+        ("Braton", "Lato", "Skana", "Paris", "Kunai"),
+        ("Boar", "Gammacor", "Angstrum", "Gorgon", "Anku"),
+        ("Bo", "Latron", "Furis", "Furax", "Strun"),
+        ("Lex", "Magistar", "Boltor", "Bronco", "Ceramic Dagger"),
+        ("Torid", "Dual Toxocyst", "Dual Ichor", "Miter", "Atomos"),
+        ("Ack & Brunt", "Soma", "Vasto", "Nami Solo", "Burston"),
+        ("Zylok", "Sibear", "Dread", "Despair", "Hate"),
+        ("Dera", "Sybaris", "Cestra", "Sicarus", "Okina"),
+        ("Vectis", "Stug", "Ballistica", "Destreza", "Obex"),
+    ),
+}
+CIRCUIT_ANCHOR_WEEK = datetime(2026, 11, 23, tzinfo=UTC)   # a Monday
+CIRCUIT_ANCHOR_INDEX = {"normal": 10, "steel": 3}          # week 11 and week D
+
+
+def week_start(now: datetime) -> datetime:
+    return next_reset("weekly", now) - timedelta(days=7)
+
+
+def _plain(name: str) -> str:
+    """"Ceramic Dagger" and "CeramicDagger" are the same reward."""
+    return "".join(ch for ch in str(name).lower().replace("&", "and") if ch.isalnum())
+
+
+def _matching_week(rotation, choices) -> int | None:
+    """The rotation week that holds most of ``choices``, if more than half of them agree."""
+    offered = {_plain(name) for name in choices}
+    scores = [len(offered & {_plain(name) for name in week}) for week in rotation]
+    best = max(scores, default=0)
+    return scores.index(best) if offered and best * 2 > len(offered) else None
+
+
+def circuit_schedule(kind: str, ws: WorldState, now: datetime) -> dict:
+    """Every week of a rotation ("normal" or "steel") with the dates it next runs.
+
+    The calendar decides which week is on. Live data downloaded this week overrules it,
+    so a rotation the game has since changed still highlights the right row.
+    """
+    rotation = CIRCUIT_ROTATIONS[kind]
+    start = week_start(now)
+    current = (CIRCUIT_ANCHOR_INDEX[kind] + (start - CIRCUIT_ANCHOR_WEEK).days // 7) % len(rotation)
+    unknown: list[str] = []
+    view = circuit_view(ws)
+    if view is not None and ws.fetched >= start.timestamp():
+        choices = view["warframes" if kind == "normal" else "incarnon"]
+        live = _matching_week(rotation, choices)
+        if live is not None:
+            current = live
+        elif choices:
+            unknown = choices
+    weeks = []
+    for index, rewards in enumerate(rotation):
+        begins = start + timedelta(weeks=(index - current) % len(rotation))
+        weeks.append({
+            "number": index + 1,
+            "label": f"Week {chr(ord('A') + index)}" if kind == "steel" else f"Week {index + 1}",
+            "rewards": list(rewards), "start": begins, "end": begins + timedelta(days=7),
+            "current": index == current,
+        })
+    return {"weeks": weeks, "unknown": unknown}
 
 
 ARCHIMEDEA_NAMES = {"CT_LAB": "Deep Archimedea", "CT_HEX": "Temporal Archimedea"}

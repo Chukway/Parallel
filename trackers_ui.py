@@ -558,6 +558,7 @@ class WeeklyPage(TrackerPage):
         layout.addWidget(_label("Steel Path (Incarnon weapons)", muted=True))
         layout.addWidget(_label(", ".join(view["incarnon"]) or "-"))
         layout.addWidget(self.countdown(td.next_reset("weekly", self.hub.now()), "Rotates in {}", style=f"color: {qt_ui.C_MUTED};"))
+        layout.addWidget(_link("Full schedule →", lambda: self.hub.go_to_page("circuit")))
         return frame
 
     def _archon(self, card_id: str):
@@ -594,6 +595,54 @@ class WeeklyPage(TrackerPage):
         layout.addWidget(self.tick_list("weekly", td.WEEKLY_TICKS))
         layout.addWidget(_link("ETA and EDA details →", lambda: self.hub.go_to_page("archimedea")))
         return frame
+
+
+# ── The Circuit ─────────────────────────────────────────────────────
+
+class CircuitPage(TrackerPage):
+    """The whole weekly schedule for both Circuits, with this week highlighted."""
+    page = "circuit"
+    min_card_width = 480
+
+    def build_card(self, card_id: str) -> QWidget | None:
+        kind = "steel" if card_id.endswith("steel") else "normal"
+        now = self.hub.now()
+        schedule = td.circuit_schedule(kind, self.hub.ws, now)
+        frame, layout = make_card(self.state.title(card_id))
+        reset = td.next_reset("weekly", now)
+        layout.addWidget(self.countdown(reset, "This week ends in {} (Monday 00:00 UTC)",
+                                        watch=True, style=f"color: {qt_ui.C_MUTED};"))
+        if schedule["unknown"]:
+            layout.addWidget(_label(
+                f"The game is offering {', '.join(schedule['unknown'])}, which is not in the saved schedule. "
+                "The rotation may have changed.", style=f"color: {qt_ui.C_RED};"))
+        for week in schedule["weeks"]:
+            layout.addWidget(self._week_row(week))
+        return frame
+
+    def _week_row(self, week: dict) -> QFrame:
+        current = week["current"]
+        box = QFrame()
+        box.setObjectName("CircuitWeek")
+        box.setProperty("current", current)
+        border = qt_ui.C_GOLD if current else qt_ui.C_BG3
+        fill = qt_ui.C_BG3 if current else "transparent"
+        box.setStyleSheet(f"QFrame#CircuitWeek {{ background: {fill}; border: {2 if current else 1}px solid {border}; "
+                          "border-radius: 4px; }")
+        column = QVBoxLayout(box)
+        column.setContentsMargins(10, 6, 10, 6)
+        column.setSpacing(2)
+        # Whole days shown in UTC: a week runs Monday to the following Monday.
+        dates = f"{week['start']:%b} {week['start'].day} to {week['end']:%b} {week['end'].day}"
+        head = f"<b>{week['label']}</b> · {dates}"
+        if current:
+            head = f'<span style="color:{qt_ui.C_GOLD}; font-weight:700;">THIS WEEK</span> · {head}'
+        column.addWidget(_label(head, style="background: transparent;"))
+        weight = f"font-weight: 700; color: {qt_ui.C_GOLD};" if current else ""
+        rewards = _label("  ·  ".join(week["rewards"]), style=f"background: transparent; {weight}")
+        rewards.setTextFormat(Qt.PlainText)   # "Ack & Brunt" is text, not markup
+        column.addWidget(rewards)
+        return box
 
 
 # ── Archimedea ──────────────────────────────────────────────────────

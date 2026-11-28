@@ -209,6 +209,45 @@ class ViewTests(unittest.TestCase):
         self.assertEqual([(r["name"], r["elite"]) for r in risks], [("Fortified", True), ("Explosive", False)])
         self.assertEqual(view["eda"]["modifiers"][0]["name"], "Gear Embargo")
 
+    def circuit_week(self, kind, now, choices=None, fetched=0.0):
+        ws = td.WorldState(Path("does-not-exist.json"))
+        if choices is not None:
+            category = "normal" if kind == "normal" else "hard"
+            ws.data = {"duviriCycle": {"choices": [{"category": category, "choices": choices}]}}
+            ws.fetched = fetched
+        schedule = td.circuit_schedule(kind, ws, now)
+        current = [w for w in schedule["weeks"] if w["current"]]
+        self.assertEqual(len(current), 1)
+        return current[0], schedule
+
+    def test_circuit_calendar_advances_on_monday_and_repeats(self):
+        week, _ = self.circuit_week("normal", at(2026, 11, 28, 18))
+        self.assertEqual((week["label"], week["rewards"]), ("Week 11", ["Garuda", "Baruuk", "Hildryn"]))
+        self.assertEqual((week["start"], week["end"]), (at(2026, 11, 23), at(2026, 11, 30)))
+        self.assertEqual(self.circuit_week("normal", at(2026, 11, 29, 23, 59))[0]["number"], 11)
+        self.assertEqual(self.circuit_week("normal", at(2026, 11, 30))[0]["number"], 1)
+        self.assertEqual(self.circuit_week("steel", at(2026, 11, 28))[0]["label"], "Week D")
+        self.assertEqual(self.circuit_week("steel", at(2026, 11, 30))[0]["label"], "Week E")
+        self.assertEqual(self.circuit_week("steel", at(2027, 2, 1))[0]["label"], "Week E")   # nine weeks later
+
+    def test_circuit_lists_every_week_with_its_next_dates(self):
+        _, schedule = self.circuit_week("steel", at(2026, 11, 28))
+        weeks = schedule["weeks"]
+        self.assertEqual([w["number"] for w in weeks], list(range(1, 10)))
+        self.assertEqual(weeks[4]["start"], at(2026, 11, 30))     # next week
+        self.assertEqual(weeks[2]["start"], at(2027, 1, 18))      # last week's returns in eight weeks
+
+    def test_circuit_live_data_from_this_week_wins(self):
+        now = at(2026, 11, 28)
+        choices = ["Torid", "DualToxocyst", "DualIchor", "Miter", "Atomos"]
+        week, schedule = self.circuit_week("steel", now, choices, at(2026, 11, 24).timestamp())
+        self.assertEqual((week["label"], schedule["unknown"]), ("Week E", []))
+        stale, _ = self.circuit_week("steel", now, choices, at(2026, 11, 20).timestamp())
+        self.assertEqual(stale["label"], "Week D")
+        odd, schedule = self.circuit_week("normal", now, ["Wisp", "Gauss", "Grendel"], at(2026, 11, 24).timestamp())
+        self.assertEqual(odd["number"], 11)
+        self.assertEqual(schedule["unknown"], ["Wisp", "Gauss", "Grendel"])
+
     def test_circuit_and_news(self):
         self.assertEqual(td.circuit_view(self.ws), {"warframes": ["Nidus"], "incarnon": ["Boar"]})
         self.assertEqual([n["message"] for n in td.news_view(self.ws)], ["New", "Old"])

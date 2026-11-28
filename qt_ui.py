@@ -250,6 +250,10 @@ def _ui_icon(name: str, color: str) -> QIcon:
         lines([(8, 2), (8, 7)])
         lines([(16, 2), (16, 7)])
         lines([(8, 15), (11, 18), (16, 13)])
+    elif name == "circuit":
+        painter.drawArc(QRectF(4, 4, 16, 16), 60 * 16, 300 * 16)
+        lines([(13, 3), (17, 5), (14, 8)])
+        painter.drawEllipse(QRectF(10, 10, 4, 4))
     elif name == "archimedea":
         lines([(6, 3), (18, 3), (18, 7), (13, 12), (18, 17), (18, 21), (6, 21), (6, 17), (11, 12), (6, 7)], True)
     elif name == "arbitration":
@@ -5967,19 +5971,19 @@ class Dashboard(QMainWindow):
         inventory_status.addWidget(all_visible)
         inventory_status.addWidget(all_hidden)
 
-    # ── Trackers (Live, Daily, Weekly, Archimedea, Arbitration, News) ──
+    # ── Trackers (Live, Daily, Weekly, The Circuit, Archimedea, Arbitration, News) ──
 
     def _build_trackers(self):
         from trackers_ui import (
-            ArbitrationPage, ArchimedeaPage, DailyPage, LazyPage, LivePage, NewsPage, TrackerHub, TrayController,
-            WeeklyPage,
+            ArbitrationPage, ArchimedeaPage, CircuitPage, DailyPage, LazyPage, LivePage, NewsPage, TrackerHub,
+            TrayController, WeeklyPage,
         )
         self.tracker_hub = hub = TrackerHub(parent=self)
         self.tracker_page_index: dict[str, int] = {}
         self.tabs.addGroup("Trackers")
         for key, icon, page_class in (
             ("live", "live", LivePage), ("daily", "daily", DailyPage), ("weekly", "weekly", WeeklyPage),
-            ("archimedea", "archimedea", ArchimedeaPage), ("arbitration", "arbitration", ArbitrationPage),
+            ("circuit", "circuit", CircuitPage), ("archimedea", "archimedea", ArchimedeaPage), ("arbitration", "arbitration", ArbitrationPage),
             ("news", "news", NewsPage),
         ):
             page = LazyPage(lambda cls=page_class: cls(hub))

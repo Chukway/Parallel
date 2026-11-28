@@ -126,6 +126,19 @@ class TrackerUiTests(unittest.TestCase):
         sortie.setChecked(True)
         self.assertTrue(self.hub.state.is_ticked("sortie", "daily"))
 
+    def test_circuit_page_shows_every_week_and_highlights_one_per_rotation(self):
+        from PySide6.QtWidgets import QFrame
+        self.hub.ws.data = {}
+        page = tu.CircuitPage(self.hub)
+        text = self.texts(page)
+        for week in td.CIRCUIT_ROTATIONS["normal"] + td.CIRCUIT_ROTATIONS["steel"]:
+            self.assertIn("  ·  ".join(week), text)
+        rows = page.findChildren(QFrame, "CircuitWeek")
+        rows = [r for r in rows if r.parent() is not None]
+        self.assertEqual(len(rows), 20)
+        self.assertEqual(sum(bool(r.property("current")) for r in rows), 2)
+        self.assertEqual(text.count("THIS WEEK"), 2)
+
     def test_archimedea_lists_debuffs_and_marks_elite_risks(self):
         text = self.texts(tu.ArchimedeaPage(self.hub))
         for expected in ("Deep Archimedea", "Temporal Archimedea", "Gear Embargo", "Fortified Foes", "Elite"):
@@ -140,7 +153,7 @@ class TrackerUiTests(unittest.TestCase):
 
     def test_missing_data_shows_friendly_cards_not_errors(self):
         self.hub.ws.data = {}
-        for page_class in (tu.LivePage, tu.DailyPage, tu.WeeklyPage, tu.ArchimedeaPage, tu.NewsPage):
+        for page_class in (tu.LivePage, tu.DailyPage, tu.WeeklyPage, tu.CircuitPage, tu.ArchimedeaPage, tu.NewsPage):
             page = page_class(self.hub)
             self.assertTrue(page.grid._cards, page_class.__name__)
 
@@ -212,7 +225,7 @@ class DashboardTrackerTests(unittest.TestCase):
 
     def test_sidebar_has_tracker_pages_and_links_work(self):
         window = self.window
-        self.assertEqual(set(window.tracker_page_index), {"live", "daily", "weekly", "archimedea", "arbitration", "news"})
+        self.assertEqual(set(window.tracker_page_index), {"live", "daily", "weekly", "circuit", "archimedea", "arbitration", "news"})
         window.tracker_hub.go_to_page("arbitration")
         self.assertEqual(window.tabs.currentIndex(), window.tracker_page_index["arbitration"])
         window.tracker_hub.go_to_baro()

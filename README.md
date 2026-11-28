@@ -155,6 +155,7 @@ The **Trackers** group in the sidebar shows what is going on in the game without
 - **Live**: Cetus, Orb Vallis, Cambion Drift, Earth and Duviri cycles, the current Arbitration with the next three, Baro, and normal and Steel Path Void Fissures side by side. Bounties, Darvo's deals, alerts, events, invasions, Railjack storms and Steel Path incursions are available but off by default.
 - **Daily**: Sortie and a daily tick list.
 - **Weekly**: Duviri Circuit rotation, Archon Hunt, the Steel Path reward and a weekly tick list. Tick boxes clear themselves at the reset (daily 00:00 UTC, weekly Monday 00:00 UTC).
+- **The Circuit**: the whole weekly schedule for the regular Circuit (Warframes) and the Steel Path Circuit (Incarnon weapons), with dates and this week highlighted. The rotation lists come from the [official wiki](https://wiki.warframe.com/w/The_Circuit).
 - **Archimedea**: this week's Elite Temporal and Elite Deep Archimedea with their missions, debuffs and risks.
 - **Arbitration**: the full hourly schedule with mission, tier and faction filters, local or UTC time. Schedule data is from [browse.wf](https://browse.wf/arbys) and the tier ratings are by the Arbitration Goons community; thank you to both.
 - **News**: game news and Nightwave.
