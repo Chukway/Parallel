@@ -55,6 +55,7 @@ CARDS: tuple[CardDef, ...] = (
     CardDef("archon", "Archon Hunt", "weekly"),
     CardDef("steelpath", "Steel Path reward", "weekly"),
     CardDef("weekly_ticks", "Weekly tick list", "weekly"),
+    CardDef("weekly_vendors", "Weekly vendors", "weekly"),
     CardDef("circuit_schedule_normal", "Normal Circuit (Warframes)", "circuit"),
     CardDef("circuit_schedule_steel", "Steel Path Circuit (Incarnon weapons)", "circuit"),
     CardDef("eta", "Elite Temporal Archimedea (ETA)", "archimedea"),
@@ -79,11 +80,38 @@ WEEKLY_TICKS = (
     ("circuit_normal", "Duviri Circuit (normal)"),
     ("circuit_steel", "Duviri Circuit (Steel Path)"),
     ("nightwave_weekly", "Nightwave weeklies"),
-    ("steel_honors", "Steel Path Honors"),
     ("eta", "Elite Temporal Archimedea (ETA)"),
     ("eda", "Elite Deep Archimedea (EDA)"),
-    ("kahl", "Kahl's Garrison"),
-    ("netracells", "Netracells"),
+    ("netracells", "Netracells (5 a week)"),
+    ("maroo", "Maroo's Ayatan Treasure Hunt"),
+    ("steel_honors", "Teshin: Steel Path Honors"),
+    ("palladino", "Iron Wake: Palladino"),
+    ("bird3", "Bird 3: Archon Shard"),
+    ("acrithis", "Acrithis: weekly offers"),
+    ("kaya", "Kaya: Arcane Enhancement"),
+)
+
+# Vendors whose stock or purchase limits refresh on the weekly reset (Monday 00:00 UTC), from the
+# official wiki's Reset page and the vendors' own pages. (id, vendor, where, what, group)
+VENDOR_GROUPS = ("Vendors", "Kuva exchanges (weekly limits)")
+WEEKLY_VENDORS: tuple[tuple[str, str, str, str, int], ...] = (
+    ("steel_honors", "Teshin", "Conclave room in any Relay",
+     "The Steel Path Honors item and the Veiled Riven Cipher; Kuva for Steel Essence (25 a week)", 0),
+    ("palladino", "Palladino", "Iron Wake",
+     "Weekly offers (credits, Endo and more) and 35,000 Kuva for 10 Riven Slivers", 0),
+    ("bird3", "Bird 3", "Cavia, Sanctum Anatomica (Deimos)", "One Archon Shard a week for Cavia standing", 0),
+    ("acrithis", "Acrithis", "Dormizone and Duviri",
+     "Five weekly offers (Catalysts, Reactors, Adapters, Rivens...) for Pathos Clamps; Kuva trades", 0),
+    ("kaya", "Kaya", "Höllvania (1999)", "Weekly Arcane Enhancement offer", 0),
+    ("cavalero", "Cavalero", "Incarnon Market", "Weekly Incarnon offers", 0),
+    ("nightwave_creds", "Nightwave Cred Offerings", "Nightwave", "Weekly mods, helmets, glyphs and sigils for Creds", 0),
+    ("maroo", "Maroo's Bazaar", "Maroo's Bazaar", "Weekly Ayatan Treasure Hunt (an Ayatan Sculpture, one a week)", 0),
+    ("yonta", "Archimedean Yonta", "Chrysalith (Zariman)", "35,000 Kuva for 5 Voidplume Pinions", 1),
+    ("hunhow", "Hunhow", "Pontis Tower", "17,000 Kuva for 35 Crimson and 35 Emerald Talent (3 a week)", 1),
+    ("flare", "Flare", "Höllvania Central Mall", "14,000 Kuva for 100 Beating Heartstrings (3 a week)", 1),
+    ("nightcap", "Nightcap", "Fortuna", "14,000 Kuva for 75 Fergolyte (3 a week)", 1),
+    ("zorba", "Aspirant Zorba", "Relays", "6,000 Kuva for 500 Atramentum (7 a week)", 1),
+    ("melica", "Cephalon Melica", "Yuvan Peak or Zariman Ten Zero", "10,500 Kuva for 150 Entropic Kuva (4 a week)", 1),
 )
 
 DEFAULT_OPTIONS = {

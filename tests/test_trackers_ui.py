@@ -126,6 +126,21 @@ class TrackerUiTests(unittest.TestCase):
         sortie.setChecked(True)
         self.assertTrue(self.hub.state.is_ticked("sortie", "daily"))
 
+    def test_weekly_page_has_a_vendor_section_that_shares_ticks_with_the_checklist(self):
+        page = tu.WeeklyPage(self.hub)
+        names = {b.text() for b in page.findChildren(QCheckBox)}
+        text = self.texts(page) + "\n" + "\n".join(names)
+        for expected in ("Weekly vendors", "Teshin", "Palladino", "Bird 3", "Acrithis", "Cephalon Melica",
+                         "Kuva exchanges"):
+            self.assertIn(expected, text)
+        self.assertNotIn("Kahl", text)
+        self.assertIn("Teshin: Steel Path Honors", names)      # the checklist entry
+        self.assertIn("Teshin", names)                         # the vendor entry
+        next(b for b in page.findChildren(QCheckBox) if b.text() == "Bird 3").setChecked(True)
+        self.assertTrue(self.hub.state.is_ticked("bird3", "weekly"))
+        again = tu.WeeklyPage(self.hub)
+        self.assertTrue(all(b.isChecked() for b in again.findChildren(QCheckBox) if b.text().startswith("Bird 3")))
+
     def test_circuit_page_shows_every_week_and_highlights_one_per_rotation(self):
         from PySide6.QtWidgets import QFrame
         self.hub.ws.data = {}

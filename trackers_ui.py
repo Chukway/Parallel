@@ -545,7 +545,27 @@ class WeeklyPage(TrackerPage):
     page = "weekly"
 
     def build_card(self, card_id: str) -> QWidget | None:
-        return {"circuit": self._circuit, "archon": self._archon, "steelpath": self._steelpath, "weekly_ticks": self._ticks}[card_id](card_id)
+        return {"circuit": self._circuit, "archon": self._archon, "steelpath": self._steelpath,
+                "weekly_ticks": self._ticks, "weekly_vendors": self._vendors}[card_id](card_id)
+
+    def _vendors(self, card_id: str):
+        frame, layout = make_card(self.state.title(card_id), span=0)
+        now = self.hub.now()
+        layout.addWidget(self.countdown(td.next_reset("weekly", now), "Stock and limits refresh in {} (Monday 00:00 UTC)",
+                                        style=f"color: {qt_ui.C_MUTED};"))
+        for group, heading in enumerate(td.VENDOR_GROUPS):
+            layout.addWidget(_label(heading, muted=True, style="font-weight: 700; padding-top: 6px;"))
+            for vendor_id, name, where, what, vendor_group in td.WEEKLY_VENDORS:
+                if vendor_group != group:
+                    continue
+                box = _StyledCheckBox(name)
+                box.setChecked(self.state.is_ticked(vendor_id, "weekly", now))
+                box.toggled.connect(lambda checked, t=vendor_id: self._set_tick("weekly", t, checked))
+                layout.addWidget(box)
+                detail = _label(f"{where} · {what}", muted=True, style="padding-left: 26px;")
+                detail.setTextFormat(Qt.PlainText)
+                layout.addWidget(detail)
+        return frame
 
     def _circuit(self, card_id: str):
         view = td.circuit_view(self.hub.ws)
