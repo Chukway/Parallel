@@ -422,6 +422,7 @@ class RepriceRow:
     market_low: int
     suggested: int
     rank: int = 0
+    common: int = 0      # the "Most Common" market price, which the selling presets start from
 
     @property
     def undercut_by(self) -> int:
@@ -461,7 +462,7 @@ def build_reprice_rows(
             quantity=listing.quantity, visible=listing.visible,
             my_price=listing.platinum, market_low=info.lowest_sell_price,
             suggested=min(listing.platinum, max(1, int(info.suggested_listing_price))),
-            rank=listing.rank,
+            rank=listing.rank, common=max(1, int(info.suggested_listing_price)),
         ))
     return sorted(rows, key=lambda r: r.undercut_by, reverse=True)
 

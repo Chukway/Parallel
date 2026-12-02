@@ -11,6 +11,7 @@ import random
 import threading
 import time
 from datetime import datetime
+from types import SimpleNamespace
 from typing import Callable
 
 from PySide6.QtCore import QDateTime, QStringListModel, Qt, QTimer, Signal
@@ -25,7 +26,8 @@ import ducat_helper
 import trade_tools
 from qt_ui import (
     C_BG3, C_BLUE, C_GREEN, C_MUTED, C_RED, C_TEXT,
-    NumberEditor, _StyledCheckBox, _button, _market_item_names, _prepare_table, _table_item,
+    ArcanesPage, NumberEditor, _StyledCheckBox, _button, _market_item_names, _prepare_table, _price_for_mode,
+    _table_item,
 )
 
 WATCH_POLL_MINUTES = 10
@@ -487,19 +489,27 @@ class RepriceTab(QWidget):
             "Finds your sell listings that a player in game is currently undercutting, and suggests "
             "a new price. Nothing changes until you tick rows and press Apply."
         )
+        self.mode = QComboBox()
+        self.mode.addItems(ArcanesPage.MODES)
+        self.mode.setToolTip("How every new price is worked out. You can still change any row by hand afterwards.")
+        self.mode.currentTextChanged.connect(lambda _mode: self._apply_mode())
         self.check_button = _button("Check my listings", C_BLUE, "white")
         self.check_button.clicked.connect(self.check)
-        layout.addWidget(_bar(self.status, self.check_button, stretch_first=True))
-        self.table = QTableWidget(0, 6)
-        self.table.setHorizontalHeaderLabels(["Use", "Item", "Qty", "Your price", "Lowest now", "New price"])
+        layout.addWidget(_bar(self.status, QLabel("Selling preset:"), self.mode, self.check_button, stretch_first=True))
+        self.table = QTableWidget(0, 7)
+        self.table.setHorizontalHeaderLabels(
+            ["Use", "Item", "Qty", "Your price", "Lowest", "Most common", "New price"])
         self.table.setEditTriggers(QTableWidget.NoEditTriggers)
-        _prepare_table(self.table, [42, 300, 60, 100, 100, 130], stretch_column=1)
+        _prepare_table(self.table, [42, 300, 60, 100, 100, 110, 150], stretch_column=1)
+        # taller rows so the - and + buttons are not cut off
+        self.table.verticalHeader().setDefaultSectionSize(self.table.verticalHeader().defaultSectionSize() + 10)
         layout.addWidget(self.table, 1)
         self.apply_button = _button("Apply ticked", C_GREEN, "white")
         self.apply_button.clicked.connect(self.apply)
         self.apply_button.setEnabled(False)
         self.select_all_button = _button("Select all", C_BG3, C_TEXT)
         self.select_all_button.clicked.connect(lambda: self._set_all(True))
+        self.select_all_button.setToolTip("Ticks every row whose new price is lower than yours.")
         self.select_none_button = _button("Select none", C_BG3, C_TEXT)
         self.select_none_button.clicked.connect(lambda: self._set_all(False))
         layout.addWidget(_bar(self.select_all_button, self.select_none_button, None, self.apply_button))
@@ -508,7 +518,22 @@ class RepriceTab(QWidget):
         for row in range(self.table.rowCount()):
             box = self.table.cellWidget(row, 0)
             if isinstance(box, _StyledCheckBox):
-                box.setChecked(checked)
+                # "Select all" never ticks a row that would not lower the price
+                editor = self.table.cellWidget(row, 6)
+                lowers = editor is not None and row < len(self.rows) and editor.value() < self.rows[row].my_price
+                box.setChecked(checked and lowers)
+
+    def _preset_price(self, entry) -> int:
+        info = SimpleNamespace(suggested_listing_price=entry.common or entry.suggested,
+                               lowest_sell_price=entry.market_low)
+        return _price_for_mode(self.mode.currentText(), info)
+
+    def _apply_mode(self):
+        """Rework every new price with the chosen preset (replaces hand edits)."""
+        for row, entry in enumerate(self.rows):
+            editor = self.table.cellWidget(row, 6)
+            if editor is not None:
+                editor.setValue(self._preset_price(entry))
 
     def check(self):
         api = self.get_api()
@@ -549,7 +574,8 @@ class RepriceTab(QWidget):
             self.table.setItem(row, 2, _table_item(entry.quantity, mono=True))
             self.table.setItem(row, 3, _table_item(f"{entry.my_price}p", mono=True))
             self.table.setItem(row, 4, _table_item(f"{entry.market_low}p", mono=True))
-            self.table.setCellWidget(row, 5, NumberEditor(config.MIN_LISTING_PRICE, 99999, entry.suggested))
+            self.table.setItem(row, 5, _table_item(f"{entry.common or entry.suggested}p", mono=True))
+            self.table.setCellWidget(row, 6, NumberEditor(config.MIN_LISTING_PRICE, 99999, self._preset_price(entry)))
         self.apply_button.setEnabled(bool(self.rows))
         self.status.setText(
             f"{len(self.rows)} listing(s) are undercut. Tick the ones to lower, adjust the price if you like, then Apply."
@@ -560,14 +586,17 @@ class RepriceTab(QWidget):
         chosen = []
         for row, entry in enumerate(self.rows):
             box = self.table.cellWidget(row, 0)
-            editor = self.table.cellWidget(row, 5)
-            if isinstance(box, _StyledCheckBox) and box.isChecked():
+            editor = self.table.cellWidget(row, 6)
+            if isinstance(box, _StyledCheckBox) and box.isChecked() and int(editor.value()) != entry.my_price:
                 entry.suggested = int(editor.value())
                 chosen.append(entry)
         if not chosen:
-            self._notify("Tick at least one listing first.", "warning", 3000)
+            self._notify("Tick at least one listing with a different new price first.", "warning", 3000)
             return
-        lines = "\n".join(f"• {e.name}: {e.my_price}p → {e.suggested}p" for e in chosen[:12])
+        chosen.sort(key=lambda e: e.suggested <= e.my_price)   # price rises first, so they are never hidden
+        lines = "\n".join(
+            f"• {e.name}: {e.my_price}p → {e.suggested}p" + ("  (RAISES it)" if e.suggested > e.my_price else "")
+            for e in chosen[:12])
         more = f"\n…and {len(chosen) - 12} more" if len(chosen) > 12 else ""
         answer = QMessageBox.question(
             self, "Change these listings?",

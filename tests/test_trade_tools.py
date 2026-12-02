@@ -185,6 +185,7 @@ class RepriceTests(unittest.TestCase):
         self.assertEqual([r.order_id for r in rows], ["1"])
         self.assertEqual(rows[0].suggested, 14)
         self.assertEqual(rows[0].undercut_by, 5)
+        self.assertEqual(rows[0].common, 14)
 
     def test_apply_reports_errors(self):
         class Api:
@@ -557,6 +558,28 @@ class CombineSetTests(unittest.TestCase):
 
 
 class PageSmokeTests(unittest.TestCase):
+    def test_repricing_presets_set_the_new_prices(self):
+        from unittest.mock import Mock, patch
+        from PySide6.QtWidgets import QApplication
+        QApplication.instance() or QApplication([])
+        import trading_tools_ui as ui
+        tab = ui.RepriceTab(lambda: None, Mock())
+        tab._finish_check([trade_tools.RepriceRow("1", "a", "A", 2, True, 20, 12, 15, common=15),
+                           trade_tools.RepriceRow("2", "b", "B", 1, True, 14, 12, 14, common=15)], "")
+        prices = lambda: [tab.table.cellWidget(row, 6).value() for row in range(2)]
+        for mode, expected in (("Most Common", 15), ("Most Common -1", 14), ("Most Common -2", 13),
+                               ("Quicksell", 12), ("Lowest -1p", 11), ("Lowest +3p", 15)):
+            tab.mode.setCurrentText(mode)
+            self.assertEqual(prices(), [expected, expected], mode)
+        tab.mode.setCurrentText("Most Common")        # 15p lowers the first row but would raise the second
+        tab._set_all(True)
+        self.assertEqual([tab.table.cellWidget(row, 0).isChecked() for row in range(2)], [True, False])
+        tab.table.cellWidget(1, 0).setChecked(True)   # ticked by hand: the confirmation says it goes up
+        with patch.object(ui.QMessageBox, "question", return_value=ui.QMessageBox.No) as ask:
+            tab.apply()
+        self.assertIn("B: 14p → 15p  (RAISES it)", ask.call_args.args[2])
+        self.assertIn("A: 20p → 15p", ask.call_args.args[2])
+
     def test_trading_page_builds_with_no_api(self):
         from PySide6.QtWidgets import QApplication
         QApplication.instance() or QApplication([])
