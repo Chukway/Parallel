@@ -515,6 +515,8 @@ def _refresh_themed_button(button: QPushButton):
     border = C_BG3 if background_role in {"Background", "Panel", "Control", "Header"} else QColor(background).lighter(120).name()
     hover = QColor(background).lighter(128).name()
     padding = "0" if button.property("parallel_stepper") else "8px 10px"
+    if button.property("parallel_compact"):
+        padding = "3px 10px"
     icon_name = button.property("parallel_icon")
     if icon_name:
         icon = QIcon(_ui_icon(icon_name, foreground))
@@ -787,10 +789,26 @@ class NavTabs(QFrame):
         self.brand_slot = QVBoxLayout()
         self.brand_slot.setContentsMargins(4, 0, 0, 14)
         layout.addLayout(self.brand_slot)
+        # The page buttons scroll if they still cannot fit, so they are never squashed.
+        self.nav_scroll = QScrollArea()
+        self.nav_scroll.setObjectName("NavScrollArea")
+        self.nav_scroll.setWidgetResizable(True)
+        self.nav_scroll.setFrameShape(QFrame.NoFrame)
+        self.nav_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.nav_widget = QWidget()
+        self.nav_widget.setObjectName("NavScroll")
+        holder = QVBoxLayout(self.nav_widget)
+        holder.setContentsMargins(0, 0, 0, 0)
         self._nav = QVBoxLayout()
         self._nav.setSpacing(2)
-        layout.addLayout(self._nav)
-        layout.addStretch(1)
+        holder.addLayout(self._nav)
+        holder.addStretch(1)
+        self.nav_scroll.setWidget(self.nav_widget)
+        self.nav_widget.setAutoFillBackground(False)
+        self.nav_scroll.viewport().setAutoFillBackground(False)
+        layout.addWidget(self.nav_scroll, 1)
+        self.compact = False
+        self._full_height = 0
         self.tools_slot = QVBoxLayout()      # help, chat, settings buttons
         self.tools_slot.setSpacing(5)
         layout.addLayout(self.tools_slot)
@@ -802,6 +820,37 @@ class NavTabs(QFrame):
         self.account_slot = QVBoxLayout()    # market profile refresh, OCR load
         self.account_slot.setSpacing(5)
         layout.addLayout(self.account_slot)
+
+    def full_height(self) -> int:
+        """The height the sidebar needs with everything at its normal size."""
+        if not self.compact:
+            self._full_height = (self.layout().sizeHint().height() - self.nav_scroll.sizeHint().height()
+                                 + self.nav_widget.sizeHint().height())
+        return self._full_height
+
+    def set_compact(self, compact: bool):
+        """Tighter rows for short windows."""
+        if compact == self.compact:
+            return
+        self.compact = compact
+        self.setProperty("compact", compact)
+        self.layout().setContentsMargins(12, 8 if compact else 16, 12, 8 if compact else 14)
+        self.brand_slot.setContentsMargins(4, 0, 0, 4 if compact else 14)
+        for child in self.nav_widget.findChildren(QWidget):
+            child.style().unpolish(child)
+            child.style().polish(child)
+            child.updateGeometry()
+        for slot in (self.tools_slot, self.account_slot):
+            slot.setSpacing(3 if compact else 5)
+            for index in range(slot.count()):
+                button = slot.itemAt(index).widget()
+                if isinstance(button, QPushButton):
+                    button.setProperty("parallel_compact", compact)
+                    _refresh_themed_button(button)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.set_compact(self.height() < self.full_height())
 
     def set_status(self, text: str, ok: bool):
         self.status.setText(("● " if ok else "○ ") + text.upper())
@@ -1019,6 +1068,9 @@ def _apply_app_style(app: QApplication):
             text-align: left;
             font-weight: 600;
         }}
+        QScrollArea#NavScrollArea, QWidget#NavScroll {{ background: transparent; border: 0; }}
+        QFrame#NavRail[compact="true"] QPushButton#NavItem {{ padding: 3px 10px; }}
+        QFrame#NavRail[compact="true"] QLabel#NavGroup {{ padding: 3px 4px 1px 4px; }}
         QPushButton#NavItem:hover {{ background: {C_BG2}; color: {C_TEXT}; }}
         QPushButton#NavItem:checked {{
             background: {C_BG3};

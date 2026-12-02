@@ -121,6 +121,19 @@ class ThemeUITests(unittest.TestCase):
         tabs.setCurrentIndex(window.mastery_tab_index)  # no repeat signal for the same page
         self.assertEqual(len(seen), 1)
 
+    def test_navigation_rail_tightens_up_in_a_short_window_instead_of_squashing(self):
+        window = self.dashboard()
+        rail = window.tabs
+        window.show()
+        self.addCleanup(window.hide)
+        for height, compact in ((740, True), (1300, False), (740, True)):
+            window.resize(1400, height)
+            for _ in range(4):
+                self.ui.QApplication.processEvents()
+            self.assertEqual(rail.compact, compact, height)
+            for button in rail._buttons:
+                self.assertGreaterEqual(button.height(), button.sizeHint().height(), (height, button.text()))
+
     def test_set_progress_column_uses_ratio_for_sorting(self):
         item_class = self.ui._ProgressItem
         low, high = item_class("1/4 parts"), item_class("3/4 parts")
