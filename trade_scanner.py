@@ -135,6 +135,8 @@ class TradeScanner:
         success_hits = 0
         latest_trade = initial_trade
         last_offer_refresh = 0.0
+        pending_signature = None
+        started_at = time.time()
         queued = ", ".join(item.display_name for item in initial_trade.offered_items)
 
         print(f"[Trade] Queued offered item(s): {queued}")
@@ -154,14 +156,17 @@ class TradeScanner:
             if self._is_success_dialog(frame):
                 success_hits += 1
                 if success_hits >= required_success_hits:
-                    print("[Trade] Success dialog detected; trade is final.")
+                    print(f"[Trade] Success dialog detected after {time.time() - started_at:.1f}s; trade is final.")
                     return latest_trade
             else:
                 success_hits = 0
                 # Live scanning can start as soon as the first slot is filled.
                 # Refresh the own-side slots while waiting so later additions
                 # are included in the listing sync after the trade completes.
-                if now - last_offer_refresh >= max(0.5, poll):
+                # Each refresh is a full OCR pass, so keep it to about once a second, and never read
+                # while a dialog covers the window (the confirmation dialog dims the slots and the
+                # trade closing flashes other screens, which produced items that were never offered).
+                if now - last_offer_refresh >= max(1.0, poll) and not self._center_dialog_open(frame):
                     last_offer_refresh = now
                     refreshed = self._scan_current_trade_frame(
                         frame,
@@ -175,16 +180,27 @@ class TradeScanner:
                         new_signature = tuple(
                             sorted((item.url_name, item.slot_index) for item in refreshed.offered_items)
                         )
-                        if new_signature != old_signature:
+                        if new_signature == old_signature:
+                            pending_signature = None
+                            latest_trade = refreshed
+                        elif new_signature == pending_signature:
+                            # Seen on two reads in a row: a real change, not a misread.
                             names = ", ".join(item.display_name for item in refreshed.offered_items)
                             print(f"[Trade] Updated offered items while waiting: {names}")
-                        latest_trade = refreshed
+                            latest_trade = refreshed
+                            pending_signature = None
+                        else:
+                            pending_signature = new_signature
 
             time.sleep(poll)
 
         print("[Trade] Timed out waiting for final success dialog.")
         self.save_success_debug_crop()
         return None
+
+    def _center_dialog_open(self, frame: np.ndarray) -> bool:
+        x, y, w, h = _scaled_rect(config.TRADE_SUCCESS_DIALOG_ROI, frame)
+        return bool(_looks_like_center_dialog(frame[y:y + h, x:x + w]))
 
     def _is_trade_screen(self, frame: np.ndarray) -> bool:
         if not getattr(config, "TRADE_REQUIRE_SCREEN_GATE", True):

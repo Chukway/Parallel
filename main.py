@@ -553,10 +553,20 @@ class App:
             self._inventory_lock.release()
 
     def combine_set(self, set_slug: str):
-        """List one full set, and shrink the listings of its parts so the same items are not sold twice.
+        """List one full set, and shrink the listings of its parts so the same items are not sold twice."""
+        self._combine_sets([set_slug], bulk=False, title="Combine set")
 
-        Steps: pick the set price in the normal review window, show what will change on
-        warframe.market, then post the set and lower or delete the part listings.
+    def combine_all_sets(self):
+        """Do the same for every set whose parts are all on the Item List and not yet listed as a set."""
+        self._combine_sets(None, bulk=True, title="Combine all ready sets")
+
+    def _combine_sets(self, set_slugs: list[str] | None, bulk: bool, title: str):
+        """Pick the set prices in the normal review window, show what will change on
+        warframe.market, then post the sets and lower or delete the part listings.
+
+        A single set always combines one copy. In bulk mode each ready set combines as many copies as
+        the parts allow, minus the copies already listed on warframe.market, so pressing the button
+        twice never lists the same parts again.
         """
         from PySide6.QtWidgets import QMessageBox
 
@@ -566,59 +576,80 @@ class App:
         if not self._inventory_lock.acquire(blocking=False):
             self.ui.toast("An inventory scan or review is already running.", "info", 3500)
             return
-        busy = _Busy(self.ui, "Looking up the set price and your listings...")
+        busy = _Busy(self.ui, "Looking up the set prices and your listings...")
         try:
             if getattr(self, "_set_catalog", None) is None:
                 self._set_catalog = SetCatalog()
             owned = {slug: item.quantity for slug, item in self.account_store.items.items() if item.quantity > 0}
-            status = self._set_catalog.status_for(set_slug, owned)
-            if status is None or not status.parts or status.buildable < 1:
-                missing = ", ".join(p.name for p in (status.missing_parts if status else [])[:4]) or "set data"
-                self.ui.toast(f"You can not combine this set yet. Missing: {missing}.", "warning", 6000)
+            if set_slugs is None:
+                set_slugs = [status.set_slug for status in self._set_catalog.all_statuses(owned) if status.buildable >= 1]
+            if not set_slugs:
+                self.ui.toast("No set on your Item List has all of its parts yet.", "info", 5000)
                 return
             self.api.ensure_item_id_manifest()
             listing_map = self.api.get_existing_sell_listing_map()
-            price_info = self.api.get_price_info(set_slug)
-            set_item = InventoryItem(
-                display_name=status.set_name, url_name=set_slug, quantity=1, match_score=100,
-                raw_ocr=status.set_name, grid_position=(0, 0),
-            )
-            set_item._picked_by_user = True
-            set_id = self.api.get_item_id(set_slug)
-            if set_id:
-                set_item._item_id = set_id
-                existing_set = listing_map.get(set_id) or listing_map.get(set_slug)
-                if existing_set is not None:
-                    existing_set.item_url_name = set_slug
-                    listing_map[set_slug] = existing_set
-                    set_item.quantity = int(existing_set.quantity) + 1   # one more set on the same listing
+            plans = []                    # (status, copies, price_info, set_item)
+            price_infos = {}
+            skipped = []
+            for set_slug in set_slugs:
+                status = self._set_catalog.status_for(set_slug, owned)
+                if status is None or not status.parts or status.buildable < 1:
+                    if not bulk:
+                        missing = ", ".join(p.name for p in (status.missing_parts if status else [])[:4]) or "set data"
+                        self.ui.toast(f"You can not combine this set yet. Missing: {missing}.", "warning", 6000)
+                        return
+                    continue
+                set_id = self.api.get_item_id(set_slug)
+                existing_set = (listing_map.get(set_id) or listing_map.get(set_slug)) if set_id else None
+                already = int(existing_set.quantity) if existing_set is not None else 0
+                copies = 1 if not bulk else status.buildable - already
+                if copies < 1:
+                    skipped.append(status.set_name)
+                    continue
+                price_info = self.api.get_price_info(set_slug)
+                price_infos[set_slug] = price_info
+                set_item = InventoryItem(
+                    display_name=status.set_name, url_name=set_slug, quantity=copies, match_score=100,
+                    raw_ocr=status.set_name, grid_position=(0, 0),
+                )
+                set_item._picked_by_user = True
+                if set_id:
+                    set_item._item_id = set_id
+                    if existing_set is not None:
+                        existing_set.item_url_name = set_slug
+                        listing_map[set_slug] = existing_set
+                        set_item.quantity = already + copies   # more sets on the same listing
+                plans.append((status, copies, already, set_item))
+            if not plans:
+                note = f" ({len(skipped)} already listed as sets)" if skipped else ""
+                self.ui.toast(f"Nothing new to combine{note}.", "info", 5000)
+                return
             busy.close()
-            confirmed = self._show_inventory_review(
-                [set_item], {set_slug: price_info}, listing_map, scan_title=f"Combine {status.set_name}",
-            )
+            scan_title = f"Combine {plans[0][0].set_name}" if len(plans) == 1 else f"Combine {len(plans)} sets"
+            confirmed = self._show_inventory_review([p[3] for p in plans], price_infos, listing_map, scan_title=scan_title)
             if not confirmed:
                 return
-            changes = trade_tools.plan_set_combine(status.parts, lambda slug: listing_map.get(slug))
+            by_slug = {p[0].set_slug: p for p in plans}
             lines = []
-            for part, listing, new_quantity in changes:
-                if new_quantity <= 0:
-                    lines.append(f"• {part.name}: listing deleted ({listing.quantity} listed)")
-                else:
-                    lines.append(f"• {part.name}: {listing.quantity} listed → {new_quantity}")
-            changed = {part.slug for part, _listing, _qty in changes}
-            for part in status.parts:
-                if part.slug in changed:
-                    continue
-                listing = listing_map.get(part.slug)
-                if listing is None:
-                    lines.append(f"• {part.name}: not listed")
-            planned = confirmed[0]
-            set_line =f"List {status.set_name}: {getattr(planned, '_override_price', price_info.suggested_listing_price)}p x {planned.quantity}"
-            body = "\n".join(lines) if lines else "No part listings need to change."
+            all_changes = []              # (set_slug, part, listing, new_quantity)
+            for planned in confirmed:
+                status, copies, already, _item = by_slug[planned.url_name]
+                price = getattr(planned, "_override_price", price_infos[status.set_slug].suggested_listing_price)
+                lines.append(f"List {status.set_name}: {price}p x {planned.quantity}")
+                changes = trade_tools.plan_set_combine(
+                    status.parts, lambda slug: listing_map.get(slug), copies=already + copies,
+                )
+                for part, listing, new_quantity in changes:
+                    all_changes.append((status.set_slug, part, listing, new_quantity))
+                    if new_quantity <= 0:
+                        lines.append(f"   • {part.name}: listing deleted ({listing.quantity} listed)")
+                    else:
+                        lines.append(f"   • {part.name}: {listing.quantity} listed → {new_quantity}")
+            body = "\n".join(lines)
             answer = self.ui.invoke(
                 lambda: QMessageBox.question(
-                    None, "Combine set?",
-                    f"{set_line}\n\nThese part listings on warframe.market will change:\n{body}\n\n"
+                    None, "Combine sets?",
+                    f"These warframe.market changes will be made:\n\n{body}\n\n"
                     "Your parts stay on your Item List until they sell. Continue?",
                     QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
                 ),
@@ -627,12 +658,15 @@ class App:
             if answer != QMessageBox.Yes:
                 self.ui.toast("Combine cancelled. Nothing was changed.", "info", 3500)
                 return
-            applied = self._post_confirmed_inventory_items(confirmed, {set_slug: price_info})
-            if set_slug not in applied:
+            applied = self._post_confirmed_inventory_items(confirmed, price_infos)
+            failed_sets = [p.display_name for p in confirmed if p.url_name not in applied]
+            if not applied:
                 self.ui.toast("The set listing failed, so your part listings were left alone.", "warning", 7000)
                 return
             fixed = failed = 0
-            for part, listing, new_quantity in changes:
+            for set_slug, part, listing, new_quantity in all_changes:
+                if set_slug not in applied:
+                    continue              # that set did not list, so its parts keep their listings
                 try:
                     if new_quantity <= 0:
                         if not self.api.delete_order(listing.order_id):
@@ -654,11 +688,16 @@ class App:
                     config.LISTING_REQUEST_DELAY_MIN_SECONDS, config.LISTING_REQUEST_DELAY_MAX_SECONDS,
                 ))
             note = f" {failed} part listing(s) could not be changed; check them in the Trading Post." if failed else ""
-            self.ui.toast(f"Set listed. {fixed} part listing(s) updated.{note}", "warning" if failed else "success", 8000)
+            if failed_sets:
+                note += f" Not listed: {', '.join(failed_sets)}."
+            self.ui.toast(
+                f"{len(applied)} set(s) listed. {fixed} part listing(s) updated.{note}",
+                "warning" if (failed or failed_sets) else "success", 8000,
+            )
             self.ui.refresh_dashboard_profile()
         except Exception as e:
-            print(f"[Main] Combine set failed: {e}")
-            self.ui.toast(f"Could not combine the set: {e}", "error", 7000)
+            print(f"[Main] Combine sets failed: {e}")
+            self.ui.toast(f"Could not combine the sets: {e}", "error", 7000)
         finally:
             busy.close()
             self._inventory_lock.release()
@@ -1145,7 +1184,9 @@ class App:
                             except Exception:
                                 pass
                             try:
+                                sync_started = time.time()
                                 self._decrement_listings_after_trade(completed_trade.offered_items)
+                                print(f"[Trade] Listing sync took {time.time() - sync_started:.1f}s.")
                                 try:
                                     self.ui.overlay_step("trade", 3, "done", "Sale logged, listing updated")
                                 except Exception:
@@ -2459,6 +2500,9 @@ class App:
             "get_api": lambda: self.api,
             "on_sell_items": lambda url_names: self._start_hotkey_thread(
                 "Sell selected items", lambda: self.sell_owned_items(url_names)
+            ),
+            "on_combine_all_sets": lambda: self._start_hotkey_thread(
+                "Combine all ready sets", self.combine_all_sets
             ),
             "on_combine_set": lambda set_slug: self._start_hotkey_thread(
                 "Combine set", lambda: self.combine_set(set_slug)

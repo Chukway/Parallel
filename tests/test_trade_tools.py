@@ -519,6 +519,46 @@ class CombineSetTests(unittest.TestCase):
         self.assertEqual([n for _p, _l, n in trade_tools.plan_set_combine([three_owned], lambda s: three_listed)], [1])  # 3 owned: 1 extra stays listed
         self.assertEqual(trade_tools.plan_set_combine([four_owned], lambda s: listed), [])        # 4 owned, 2 listed: the set uses the 2 unlisted
 
+    def test_several_copies_leave_room_for_every_set(self):
+        stock = SimpleNamespace(slug="stock", name="Stock", needed=1, owned=3)
+        listed = SimpleNamespace(quantity=3)
+        self.assertEqual([n for _p, _l, n in trade_tools.plan_set_combine([stock], lambda s: listed, copies=2)], [1])
+
+    def test_item_list_combines_every_ready_set(self):
+        from unittest.mock import patch
+        from PySide6.QtWidgets import QApplication
+        QApplication.instance() or QApplication([])
+        import qt_ui
+        from account_store import AccountStore
+        from set_catalog import SetCatalog
+        with tempfile.TemporaryDirectory() as tmp:
+            kwargs = {"path": Path(tmp) / "acc.json"} if "path" in AccountStore.__init__.__code__.co_varnames else {}
+            store = AccountStore(**kwargs)
+            page = qt_ui.OwnedInventoryPage(store, lambda *args: None)
+            page.catalog = SetCatalog(Path(tmp) / "s.json")
+            for name in ("x", "y"):
+                page.catalog._store_result(f"{name}_prime_set", {
+                    "set_slug": f"{name}_prime_set", "set_name": f"{name.upper()} Prime Set",
+                    "members": [{"slug": f"{name}_prime_set", "name": "Set", "needed": 1},
+                                {"slug": f"{name}_prime_blueprint", "name": "Blueprint", "needed": 1},
+                                {"slug": f"{name}_prime_barrel", "name": "Barrel", "needed": 1}],
+                })
+            notes, started = [], []
+            page._notify_cb = lambda message, status, ms: notes.append(message)
+            page.combine_all_sets = lambda: started.append("all")
+            store.set_item("x_prime_blueprint", "x_prime_blueprint", "X Prime Blueprint", 1)
+            store.set_item("y_prime_blueprint", "y_prime_blueprint", "Y Prime Blueprint", 1)
+            page.reload()
+            page._combine_all_ready()                        # nothing complete yet
+            self.assertEqual(started, [])
+            self.assertTrue(notes)
+            store.set_item("x_prime_barrel", "x_prime_barrel", "X Prime Barrel", 1)
+            page.reload()
+            self.assertEqual([s.set_slug for s in page._ready_sets()], ["x_prime_set"])
+            with patch.object(qt_ui.QMessageBox, "question", return_value=qt_ui.QMessageBox.StandardButton.Yes):
+                page._combine_all_ready()
+            self.assertEqual(started, ["all"])
+
     def test_unlisted_parts_need_no_change(self):
         self.assertEqual(trade_tools.plan_set_combine(self.parts(), lambda slug: None), [])
 

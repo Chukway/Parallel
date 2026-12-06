@@ -243,8 +243,9 @@ def compare_set_vs_parts(api, catalog, set_slug: str, owned: dict[str, int] | No
     return result
 
 
-def plan_set_combine(parts, listing_for: Callable[[str], object | None]) -> list[tuple[object, object, int]]:
-    """Which part listings must shrink when one full set is listed instead of its parts.
+def plan_set_combine(parts, listing_for: Callable[[str], object | None],
+                     copies: int = 1) -> list[tuple[object, object, int]]:
+    """Which part listings must shrink when full sets (``copies`` of them) are listed instead of their parts.
 
     ``parts`` are SetPart-like (slug, name, needed, owned); ``listing_for(slug)`` returns the
     part's current sell listing or None. The set takes ``needed`` of each part, so a part
@@ -256,7 +257,7 @@ def plan_set_combine(parts, listing_for: Callable[[str], object | None]) -> list
         listing = listing_for(part.slug)
         if listing is None:
             continue
-        allowed = max(0, int(part.owned) - int(part.needed))
+        allowed = max(0, int(part.owned) - int(part.needed) * max(1, int(copies)))
         if int(listing.quantity) > allowed:
             changes.append((part, listing, allowed))
     return changes

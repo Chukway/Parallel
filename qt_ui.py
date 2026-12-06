@@ -4401,6 +4401,14 @@ class OwnedInventoryPage(QWidget):
         )
         self.combine_button.clicked.connect(self._combine_selected_set)
         bar2.addWidget(self.combine_button)
+        self.combine_all_sets: Callable[[], None] | None = None
+        self.combine_all_button = _button("Combine all ready sets", C_GREEN, "white")
+        self.combine_all_button.setToolTip(
+            "Finds every set whose parts are all on your Item List and not yet listed as a set, then lists "
+            "them together and lowers the listings of their parts. You choose the prices and confirm every change."
+        )
+        self.combine_all_button.clicked.connect(self._combine_all_ready)
+        bar2.addWidget(self.combine_all_button)
         self.add_to_watchlist: Callable[[list[tuple[str, str]]], None] | None = None
         self.watch_button = _button("Add to watchlist", C_BG3, C_TEXT)
         self.watch_button.setToolTip("Sends the selected items to Trading Tools, Watchlist")
@@ -4919,6 +4927,29 @@ class OwnedInventoryPage(QWidget):
         )
         if answer == QMessageBox.StandardButton.Yes:
             self.combine_set(status.set_slug)
+
+    def _ready_sets(self):
+        return [status for status in self.catalog.all_statuses(self._owned_map()) if status.buildable >= 1]
+
+    def _combine_all_ready(self):
+        notify = self._notify_cb or (lambda *args: None)
+        ready = self._ready_sets()
+        if not ready:
+            notify("No set has all of its parts yet. Try Refresh set data if you expected one.", "warning", 4500)
+            return
+        if self.combine_all_sets is None:
+            return
+        names = "\n".join(f"• {status.set_name}" for status in ready[:15])
+        more = f"\n...and {len(ready) - 15} more" if len(ready) > 15 else ""
+        answer = QMessageBox.question(
+            self, "Combine all ready sets?",
+            f"{len(ready)} set(s) have all their parts:\n{names}{more}\n\n"
+            "Next you choose each set price, then you see exactly which listings change before anything is sent. "
+            "Sets you already have listed are skipped.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No,
+        )
+        if answer == QMessageBox.StandardButton.Yes:
+            self.combine_all_sets()
 
     def _toggle_select_all(self):
         from PySide6.QtCore import QItemSelectionModel
@@ -5698,11 +5729,13 @@ class Dashboard(QMainWindow):
         get_api: Callable[[], object] | None = None,
         on_sell_items: Callable[[list[str]], None] | None = None,
         on_combine_set: Callable[[str], None] | None = None,
+        on_combine_all_sets: Callable[[], None] | None = None,
     ):
         super().__init__()
         self.store = store
         self.on_sell_items = on_sell_items
         self.on_combine_set = on_combine_set
+        self.on_combine_all_sets = on_combine_all_sets
         self.get_api = get_api or (lambda: None)
         self.on_refresh = on_refresh
         self.on_update_prices = on_update_prices
@@ -6003,6 +6036,7 @@ class Dashboard(QMainWindow):
         self._build_trackers()
         self.owned_inventory.get_api = lambda: self.get_api()
         self.owned_inventory.combine_set = self.on_combine_set
+        self.owned_inventory.combine_all_sets = self.on_combine_all_sets
         self.owned_inventory.update_listings = lambda updates: self.on_update_prices(updates, self._strategy())
         self.owned_inventory.add_to_watchlist = self._send_to_watchlist
         self.mastery_page.add_to_watchlist = self._send_to_watchlist
