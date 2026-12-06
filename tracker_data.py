@@ -114,7 +114,33 @@ WEEKLY_VENDORS: tuple[tuple[str, str, str, str, int], ...] = (
     ("melica", "Cephalon Melica", "Yuvan Peak or Zariman Ten Zero", "10,500 Kuva for 150 Entropic Kuva (4 a week)", 1),
 )
 
+# Weekly things most players skip: hidden until switched on in Settings, Trackers. (id, name shown in Settings)
+OPTIONAL_WEEKLY = (
+    ("acrithis", "Acrithis"),
+    ("cavalero", "Cavalero"),
+    ("nightwave_creds", "Nightwave Cred Offerings"),
+    ("maroo", "Maroo's Bazaar and Ayatan Treasure Hunt"),
+    ("flare", "Flare (Kuva exchange)"),
+    ("hunhow", "Hunhow (Kuva exchange)"),
+    ("nightcap", "Nightcap (Kuva exchange)"),
+    ("zorba", "Aspirant Zorba (Kuva exchange)"),
+)
+
+
+def weekly_ticks(extra=()) -> tuple:
+    """The weekly checklist without the optional entries that are not switched on."""
+    hidden = {key for key, _name in OPTIONAL_WEEKLY} - set(extra or ())
+    return tuple(tick for tick in WEEKLY_TICKS if tick[0] not in hidden)
+
+
+def weekly_vendors(extra=()) -> tuple:
+    """The weekly vendors without the optional ones that are not switched on."""
+    hidden = {key for key, _name in OPTIONAL_WEEKLY} - set(extra or ())
+    return tuple(vendor for vendor in WEEKLY_VENDORS if vendor[0] not in hidden)
+
+
 DEFAULT_OPTIONS = {
+    "extra_weekly": [],            # ids from OPTIONAL_WEEKLY the user wants to see
     "tray": True,                  # close button hides to the tray instead of quitting
     "notify_arbitration": True,
     "notify_tiers": ["S", "A"],

@@ -555,7 +555,7 @@ class WeeklyPage(TrackerPage):
                                         style=f"color: {qt_ui.C_MUTED};"))
         for group, heading in enumerate(td.VENDOR_GROUPS):
             layout.addWidget(_label(heading, muted=True, style="font-weight: 700; padding-top: 6px;"))
-            for vendor_id, name, where, what, vendor_group in td.WEEKLY_VENDORS:
+            for vendor_id, name, where, what, vendor_group in td.weekly_vendors(self.state.option("extra_weekly")):
                 if vendor_group != group:
                     continue
                 box = _StyledCheckBox(name)
@@ -612,7 +612,7 @@ class WeeklyPage(TrackerPage):
     def _ticks(self, card_id: str):
         frame, layout = make_card(self.state.title(card_id), span=2)
         layout.addWidget(self.countdown(td.next_reset("weekly", self.hub.now()), "Resets in {} (Monday 00:00 UTC)", style=f"color: {qt_ui.C_MUTED};"))
-        layout.addWidget(self.tick_list("weekly", td.WEEKLY_TICKS))
+        layout.addWidget(self.tick_list("weekly", td.weekly_ticks(self.state.option("extra_weekly"))))
         layout.addWidget(_link("ETA and EDA details →", lambda: self.hub.go_to_page("archimedea")))
         return frame
 
@@ -879,6 +879,22 @@ def build_settings_tab(layout: QVBoxLayout, hub: TrackerHub):
             edit.editingFinished.connect(lambda c=card.id, e=edit: (state.set_title(c, e.text()), hub.card_changed()))
             grid.addWidget(edit, row, 1)
         layout.addLayout(grid)
+
+    heading("Extra weekly vendors and tasks")
+    note("These are hidden from the Weekly page unless you switch them on. Ticking them is your choice.")
+    for key, label in td.OPTIONAL_WEEKLY:
+        box = _StyledCheckBox(label)
+        box.setChecked(key in (state.option("extra_weekly") or []))
+
+        def save_extra(checked, k=key):
+            chosen = [x for x in (state.option("extra_weekly") or []) if x != k]
+            if checked:
+                chosen.append(k)
+            state.set_option("extra_weekly", chosen)
+            hub.card_changed()
+
+        box.toggled.connect(save_extra)
+        layout.addWidget(box)
 
     heading("Notifications")
     for option, text in (

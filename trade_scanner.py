@@ -353,6 +353,10 @@ class TradeScanner:
                 if item is not None:
                     found[slot_index] = item
 
+        for slot_index, label_crop, _, _, card_crop in jobs:
+            if slot_index not in found and not _looks_empty_slot(label_crop):
+                _note_unread_slot(slot_index, card_crop)
+
         return [found[idx] for idx in sorted(found)]
 
     def _match_slot_results(
@@ -488,6 +492,27 @@ class TradeScanner:
         x, y, w, h = _scaled_rect(config.TRADE_SUCCESS_DIALOG_ROI, frame)
         cv2.imwrite(filepath, frame[y:y + h, x:x + w])
         print(f"[Trade] Success timeout crop saved -> {filepath}")
+
+
+_next_unread_note = 0.0
+
+
+def _note_unread_slot(slot_index: int, card_crop: np.ndarray) -> None:
+    """A filled trade slot nothing could name (an arcane, say): log it and keep a picture to learn from."""
+    global _next_unread_note
+    now = time.monotonic()
+    if now < _next_unread_note:
+        return
+    _next_unread_note = now + 30.0
+    print(f"[Trade] Slot {slot_index + 1} holds something that could not be read.")
+    try:
+        folder = config.USER_DATA_DIR / "trade_unread"
+        folder.mkdir(parents=True, exist_ok=True)
+        for old in sorted(folder.glob("*.png"))[:-5]:
+            old.unlink(missing_ok=True)
+        cv2.imwrite(str(folder / f"slot{slot_index + 1}_{time.strftime('%Y%m%d_%H%M%S')}.png"), card_crop)
+    except Exception as exc:
+        print(f"[Trade] Could not save the unreadable slot: {exc}")
 
 
 def summarize_traded_counts(items: list[TradedItem]) -> Counter[str]:

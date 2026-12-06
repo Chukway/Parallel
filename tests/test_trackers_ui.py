@@ -130,16 +130,28 @@ class TrackerUiTests(unittest.TestCase):
         page = tu.WeeklyPage(self.hub)
         names = {b.text() for b in page.findChildren(QCheckBox)}
         text = self.texts(page) + "\n" + "\n".join(names)
-        for expected in ("Weekly vendors", "Teshin", "Palladino", "Bird 3", "Acrithis", "Cephalon Melica",
+        for expected in ("Weekly vendors", "Teshin", "Palladino", "Bird 3", "Archimedean Yonta", "Cephalon Melica",
                          "Kuva exchanges"):
             self.assertIn(expected, text)
-        self.assertNotIn("Kahl", text)
+        for hidden in ("Kahl", "Acrithis", "Cavalero", "Nightwave Cred Offerings", "Maroo", "Flare", "Hunhow",
+                       "Nightcap", "Aspirant Zorba"):
+            self.assertNotIn(hidden, text)
         self.assertIn("Teshin: Steel Path Honors", names)      # the checklist entry
         self.assertIn("Teshin", names)                         # the vendor entry
         next(b for b in page.findChildren(QCheckBox) if b.text() == "Bird 3").setChecked(True)
         self.assertTrue(self.hub.state.is_ticked("bird3", "weekly"))
         again = tu.WeeklyPage(self.hub)
         self.assertTrue(all(b.isChecked() for b in again.findChildren(QCheckBox) if b.text().startswith("Bird 3")))
+
+    def test_optional_weekly_entries_appear_when_switched_on_in_settings(self):
+        self.hub.state.set_option("extra_weekly", ["acrithis", "maroo", "flare"])
+        page = tu.WeeklyPage(self.hub)
+        names = {b.text() for b in page.findChildren(QCheckBox)}
+        for shown in ("Acrithis", "Acrithis: weekly offers", "Maroo's Bazaar", "Maroo's Ayatan Treasure Hunt", "Flare"):
+            self.assertIn(shown, names)
+        for still_hidden in ("Cavalero", "Hunhow", "Nightcap", "Aspirant Zorba", "Nightwave Cred Offerings"):
+            self.assertNotIn(still_hidden, names)
+        self.hub.state.set_option("extra_weekly", [])
 
     def test_circuit_page_shows_every_week_and_highlights_one_per_rotation(self):
         from PySide6.QtWidgets import QFrame

@@ -28,7 +28,8 @@ from concurrent.futures import ThreadPoolExecutor
 from collections import Counter
 from set_catalog import SetCatalog
 from pillar2_ocr import OCRProcessor, FuzzyMatcher, ItemsCache, normalize_ocr_text
-from pillar3_api import ExistingListing, WarframeMarketAPI, WFMAuthError, WFMApiError, PriceInfo
+from pillar3_api import ExistingListing, WarframeMarketAPI, WFMAuthError, WFMApiError, PriceInfo, ranked_key
+from arcane_catalog import stock_key
 from qt_ui import UIController, UserDecision
 from inventory_scanner import InventoryScanner, InventoryItem
 import backup_manager
@@ -1299,9 +1300,41 @@ class App:
         except Exception as e:
             print(f"[Trade] Could not group parts into sets: {e}")
 
+        page = getattr(getattr(self.ui, "dashboard", None), "arcanes_page", None)
+        arcane_stock = None
+        arcane_slugs: set[str] = set()
+        try:
+            from arcane_catalog import ArcaneCatalog, ArcaneStock
+            arcane_slugs = set((page.catalog if page is not None else ArcaneCatalog()).arcanes)
+            arcane_stock = page.stock if page is not None else ArcaneStock()
+        except Exception as e:
+            print(f"[Trade] Could not load the arcane list: {e}")
+        stock_changed = False
+
         for url_name, sold_count in sold_counts.items():
-            item_id = self.api.get_item_id(url_name)
-            existing = existing_map.get(item_id) or existing_map.get(url_name)
+            store_name = url_name
+            arcane_rank = None
+            if url_name in arcane_slugs and arcane_stock is not None:
+                arcane_rank = self._traded_arcane_rank(url_name, existing_map, arcane_stock)
+                if arcane_rank is None:
+                    print(f"[Trade] Could not tell which rank of {url_name} was traded; its listing and stock were left alone.")
+                    self.ui.alert(
+                        f"Traded {self.account_store.display_name(url_name)}, but the rank is unclear. "
+                        "Fix its listing and count on the Arcanes tab.", "warning", 9000, "warning",
+                    )
+                    missing += 1
+                    continue
+                existing = existing_map.get(ranked_key(url_name, arcane_rank))
+                store_name = listing_key(url_name, arcane_rank)
+                print(f"[Trade] Sold {sold_count} x {url_name} at rank {arcane_rank}.")
+                old_quantity = arcane_stock.rows.get(stock_key(url_name, arcane_rank))
+                arcane_stock.set_quantity(
+                    url_name, arcane_rank, max(0, (old_quantity.quantity if old_quantity else 0) - sold_count),
+                )
+                stock_changed = True
+            else:
+                item_id = self.api.get_item_id(url_name)
+                existing = existing_map.get(item_id) or existing_map.get(url_name)
 
             if existing is None:
                 print(f"[Trade] No current listing found for sold item: {url_name}")
@@ -1313,7 +1346,7 @@ class App:
                 if self.api.delete_order(existing.order_id):
                     print(f"[Trade] Deleted sold-out listing: {url_name}")
                     self.account_store.decrement_after_trade(
-                        url_name, sold_count, existing.platinum * sold_count
+                        store_name, sold_count, existing.platinum * sold_count
                     )
                     self._take_sold_set_parts(url_name, sold_count)
                     deleted += 1
@@ -1331,7 +1364,7 @@ class App:
                 )
                 print(f"[Trade] Reduced listing: {url_name} {existing.quantity} -> {remaining}")
                 self.account_store.decrement_after_trade(
-                    url_name, sold_count, existing.platinum * sold_count
+                    store_name, sold_count, existing.platinum * sold_count
                 )
                 self._take_sold_set_parts(url_name, sold_count)
                 updated += 1
@@ -1352,8 +1385,25 @@ class App:
             7000,
             "success" if missing == 0 else "warning",
         )
+        if stock_changed and page is not None:
+            try:
+                self.ui.invoke(page.reload)
+            except Exception:
+                pass
         if updated or deleted:
             self.ui.refresh_dashboard_profile()
+
+    @staticmethod
+    def _traded_arcane_rank(slug: str, existing_map: dict, stock) -> int | None:
+        """Which rank of an arcane was traded, when that is not shown: the rank you have listed, else the only
+        rank you own. None when it is ambiguous, so nothing is guessed."""
+        listed = {int(listing.rank) for key, listing in existing_map.items() if str(key).startswith(f"{slug}@")}
+        if len(listed) == 1:
+            return next(iter(listed))
+        owned = {row.rank for row in stock.sorted_rows() if row.slug == slug}
+        if not listed and len(owned) == 1:
+            return next(iter(owned))
+        return None
 
     # ── Void Fissure reward price overlay ─────
 
