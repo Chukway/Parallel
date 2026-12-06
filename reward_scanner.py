@@ -23,6 +23,28 @@ from pillar1_capture import FrameGrabber
 from pillar2_ocr import create_ocr_engine, FuzzyMatcher, ItemsCache, normalize_ocr_text
 
 
+_next_rejection_note = 0.0
+
+
+def _note_rejection(frame: np.ndarray, reason: str) -> None:
+    """Say why something that looked like a reward screen was turned down (rate limited)."""
+    global _next_rejection_note
+    now = time.monotonic()
+    if now < _next_rejection_note:
+        return
+    _next_rejection_note = now + 60.0
+    print(f"[Reward] Looked like a reward screen but was not accepted: {reason}")
+    try:
+        folder = config.USER_DATA_DIR / "missed_rewards"
+        folder.mkdir(parents=True, exist_ok=True)
+        for old in sorted(folder.glob("*.jpg"))[:-4]:
+            old.unlink(missing_ok=True)
+        cv2.imwrite(str(folder / f"suspected_{time.strftime('%Y%m%d_%H%M%S')}.jpg"), frame,
+                    [cv2.IMWRITE_JPEG_QUALITY, 85])
+    except Exception as exc:
+        print(f"[Reward] Could not save the suspected screen: {exc}")
+
+
 @dataclass
 class RewardItem:
     display_name: str
@@ -61,6 +83,7 @@ class RewardScanner:
         self._slot_ocr_cache: dict[int, tuple[int, float, RewardItem | None]] = {}
         self._selected_name_cache: dict[int, tuple[int, str]] = {}
         self._reward_title_cache: tuple[int, float, bool] | None = None
+        self._last_title_text = ""
         self._reward_heading_template = None
         self._reward_card_layout = None
         # Cards that could not be named on this screen, by slot: what was read and
@@ -364,6 +387,7 @@ class RewardScanner:
         title_crop = frame[max(0, ty):min(frame.shape[0], ty + th),
                            max(0, tx):min(frame.shape[1], tx + tw)]
         if not self._has_reward_screen_title(title_crop):
+            _note_rejection(frame, f"heading text read as {self._last_title_text!r}, not 'fissure rewards'")
             return False
         self._reward_card_layout = (frame.shape[:2], tuple(self._card_rects(frame)))
         self._reward_heading_template = RewardHeadingTemplate(frame, (tx, ty, tw, th))
@@ -429,6 +453,7 @@ class RewardScanner:
         title_gold_ratio = float(np.count_nonzero(title_gold)) / title_gold.size
         if title_gold_ratio < float(getattr(config, "REWARD_TITLE_GOLD_RATIO_MIN", 0.006)):
             return False
+        # From here the heading area looks like a reward screen, so a rejection is worth explaining.
         visible_labels = 0
         rects = self._card_rects(frame)
         for x, y, w, h in rects:
@@ -443,7 +468,11 @@ class RewardScanner:
                 continue
             if looks_like_label_text(frame[y1:y2, x1:x2]):
                 visible_labels += 1
-        return bool(rects) and visible_labels >= min(2, len(rects))
+        present = bool(rects) and visible_labels >= min(2, len(rects))
+        if not present:
+            _note_rejection(
+                frame, f"gold heading ({title_gold_ratio:.3f}) but only {visible_labels} of {len(rects)} card labels readable")
+        return present
 
     def _has_reward_screen_title(self, title_crop: np.ndarray) -> bool:
         """Require the Void Fissure rewards heading, not just gold UI text."""
@@ -473,6 +502,7 @@ class RewardScanner:
         title_text = _compact(normalize_ocr_text(" ".join(
             str(getattr(result, "raw_text", "") or "") for result in results or []
         )))
+        self._last_title_text = title_text
         is_reward_title = "fissure" in title_text and "reward" in title_text
         retry_after = float("inf") if is_reward_title else time.monotonic() + 1.5
         self._reward_title_cache = (fingerprint, retry_after, is_reward_title)

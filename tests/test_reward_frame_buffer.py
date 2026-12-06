@@ -267,9 +267,10 @@ class RewardLayoutGateTests(unittest.TestCase):
                      "config": SimpleNamespace(REWARD_TITLE_ROI=(0, 0, 8, 2),
                                                REWARD_CARD_RECTS=[(0, 2, 4, 4), (4, 2, 4, 4)],
                                                REWARD_LABEL_Y_OFFSET=0, REWARD_LABEL_HEIGHT=4, REWARD_LABEL_X_PAD=0),
-                     "looks_like_label_text": lambda crop: True}
+                     "looks_like_label_text": lambda crop: True,
+                     "_note_rejection": lambda image, reason: None}
         exec(compile(ast.Module(body=methods, type_ignores=[]), "reward_scanner.py", "exec"), namespace)
-        scanner = SimpleNamespace(_has_reward_screen_title=Mock(return_value=False),
+        scanner = SimpleNamespace(_has_reward_screen_title=Mock(return_value=False), _last_title_text="",
                                   _card_rects=lambda image: namespace["config"].REWARD_CARD_RECTS)
         scanner.reward_layout_present = lambda image: namespace["reward_layout_present"](scanner, image)
         image = frame(0)
