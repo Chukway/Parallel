@@ -83,6 +83,7 @@ WEEKLY_TICKS = (
     ("eta", "Elite Temporal Archimedea (ETA)"),
     ("eda", "Elite Deep Archimedea (EDA)"),
     ("netracells", "Netracells (5 a week)"),
+    ("icebind", "The Icebind (3 Cryobells a week)"),
     ("maroo", "Maroo's Ayatan Treasure Hunt"),
     ("steel_honors", "Teshin: Steel Path Honors"),
     ("palladino", "Iron Wake: Palladino"),
