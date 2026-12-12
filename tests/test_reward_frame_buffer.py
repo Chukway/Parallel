@@ -255,6 +255,17 @@ class CaptureConsumerTests(unittest.TestCase):
         self.assertIsNone(parent._engine.closed_thread)
 
 
+class RelicPickerHeadingTests(unittest.TestCase):
+    def test_only_a_positive_relic_picker_heading_ends_the_rewards_screen(self):
+        from reward_scanner import RewardScanner
+        expected = {"voidfissurerewards": (False, True), "voidfissurerewaros": (False, True),
+                    "voidfissureiselectre": (True, False), "void": (False, False), "": (False, False)}
+        for text, (picker, rewards) in expected.items():
+            scanner = SimpleNamespace(_title_text_of=lambda image, text=text: text)
+            self.assertEqual(RewardScanner._shows_relic_picker(scanner, None), picker, text)
+            self.assertEqual(RewardScanner.heading_reads_rewards(scanner, None), rewards, text)
+
+
 class RewardLayoutGateTests(unittest.TestCase):
     def test_capture_filter_never_runs_ocr_and_full_gate_still_requires_the_heading(self):
         tree = ast.parse((ROOT / "reward_scanner.py").read_text(encoding="utf-8"))

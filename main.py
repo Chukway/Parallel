@@ -2010,6 +2010,7 @@ class App:
         analysis_window = float(getattr(config, "REWARD_ANALYSIS_WINDOW_SECONDS", 15.0))
         next_scan_at = time.monotonic()
         frame_buffer = None
+        verified_frame = None   # last frame whose heading was read as the rewards heading
         while not self._reward_monitor_stop.is_set():
             wait = next_scan_at - time.monotonic()
             if wait > 0:
@@ -2043,6 +2044,13 @@ class App:
                                 frame_buffer.stop()
                                 final_frame = frame_buffer.latest_reward_frame()
                                 frame_buffer = None
+                            # The capture filter only compares glyph shapes, so its last
+                            # frame can already be the next screen.
+                            reads_rewards = getattr(scanner, "heading_reads_rewards", None)
+                            if (final_frame is not None and verified_frame is not None
+                                    and reads_rewards is not None and not reads_rewards(final_frame)):
+                                final_frame = verified_frame
+                            verified_frame = None
                             if self._last_reward_rows:
                                 self._confirm_final_reward_selection(scanner, self._last_reward_rows, final_frame)
                             pending = self._pending_reward_pick
@@ -2096,6 +2104,9 @@ class App:
                         self.ui.overlay_reset("fissure")
                     except Exception:
                         pass
+                reads_rewards = getattr(scanner, "heading_reads_rewards", None)
+                if reads_rewards is not None and reads_rewards(frame):
+                    verified_frame = frame
                 if frame_buffer is None:
                     new_buffer = RewardFrameBuffer(
                         scanner.grabber.fork, scanner.reward_layout_present, frame,

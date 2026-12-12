@@ -213,6 +213,10 @@ class RewardTrackingTests(unittest.TestCase):
         )
         reads = iter(SimpleNamespace(slot_index=slot, screen_present=screen)
                      for slot, screen in zip(selections, selection_screens))
+        if final_options.get("ends_on_next_screen"):
+            scanner.heading_reads_rewards = Mock(side_effect=lambda image: image is not final_frame)
+            reads = iter([SimpleNamespace(slot_index=slot, screen_present=True)
+                          for slot in selections + selections[-1:]])
         scanner.selection_status = Mock(side_effect=lambda frame=None, screen_confirmed=False:
             SimpleNamespace(slot_index=final_selection, screen_present=final_options.get("screen_present", True))
             if frame is final_frame else next(reads))
@@ -257,6 +261,13 @@ class RewardTrackingTests(unittest.TestCase):
         app, _ = self.run_monitor([1] * 6, reward_rows=reward_rows)
         app._queue_reward_pick.assert_called_once()
         self.assertEqual(app._queue_reward_pick.call_args.args[0]["url_name"], "velox_prime_blueprint")
+
+    def test_next_screen_as_last_frame_does_not_erase_the_pick(self):
+        # The relic picker shares "Void Fissure/" with the rewards heading, so the
+        # capture filter can accept it. Its unreadable names must not clear the pick.
+        app, scanner = self.run_monitor([2], slot=None, ends_on_next_screen=True)
+        self.assertEqual(app._queue_reward_pick.call_args.args[0]["url_name"], "daikyu_prime_upper_limb")
+        app.ui.toast.assert_not_called()
 
     def test_missing_final_frame_cannot_queue_an_earlier_pick(self):
         app, scanner = self.run_monitor([0], frame_available=False)

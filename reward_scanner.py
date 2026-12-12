@@ -82,7 +82,7 @@ class RewardScanner:
         self._ocr = create_ocr_engine("reward_prices")
         self._slot_ocr_cache: dict[int, tuple[int, float, RewardItem | None]] = {}
         self._selected_name_cache: dict[int, tuple[int, str]] = {}
-        self._reward_title_cache: tuple[int, float, bool] | None = None
+        self._reward_title_cache: tuple[int, float, bool, str] | None = None
         self._last_title_text = ""
         self._reward_heading_template = None
         self._reward_card_layout = None
@@ -382,7 +382,9 @@ class RewardScanner:
         if not self.reward_layout_present(frame):
             return False
         if getattr(self, "_reward_heading_template", None) is not None:
-            return True  # reward_layout_present verified the known heading glyphs.
+            # The glyph check cannot tell "Void Fissure/Rewards" from the relic picker's
+            # "Void Fissure/Select Relic", so the words are read again.
+            return not self._shows_relic_picker(frame)
         tx, ty, tw, th = _scaled_rect(getattr(config, "REWARD_TITLE_ROI", (280, 38, 610, 72)), frame)
         title_crop = frame[max(0, ty):min(frame.shape[0], ty + th),
                            max(0, tx):min(frame.shape[1], tx + tw)]
@@ -392,6 +394,21 @@ class RewardScanner:
         self._reward_card_layout = (frame.shape[:2], tuple(self._card_rects(frame)))
         self._reward_heading_template = RewardHeadingTemplate(frame, (tx, ty, tw, th))
         return True
+
+    def _title_text_of(self, frame: np.ndarray) -> str:
+        tx, ty, tw, th = _scaled_rect(getattr(config, "REWARD_TITLE_ROI", (280, 38, 610, 72)), frame)
+        self._has_reward_screen_title(frame[max(0, ty):min(frame.shape[0], ty + th),
+                                            max(0, tx):min(frame.shape[1], tx + tw)])
+        return self._last_title_text
+
+    def _shows_relic_picker(self, frame: np.ndarray) -> bool:
+        """True only when the heading positively reads as the next relic selection."""
+        text = self._title_text_of(frame)
+        return "select" in text and "rew" not in text
+
+    def heading_reads_rewards(self, frame: np.ndarray) -> bool:
+        text = self._title_text_of(frame)
+        return "fissure" in text and "rew" in text   # OCR often misreads "rewards"
 
     def reset_session(self):
         self._reward_heading_template = None
@@ -482,6 +499,7 @@ class RewardScanner:
         cached = self._reward_title_cache
         if cached is not None and cached[0] == fingerprint:
             if cached[2] or time.monotonic() < cached[1]:
+                self._last_title_text = cached[3]
                 return cached[2]
 
         try:
@@ -505,7 +523,7 @@ class RewardScanner:
         self._last_title_text = title_text
         is_reward_title = "fissure" in title_text and "reward" in title_text
         retry_after = float("inf") if is_reward_title else time.monotonic() + 1.5
-        self._reward_title_cache = (fingerprint, retry_after, is_reward_title)
+        self._reward_title_cache = (fingerprint, retry_after, is_reward_title, title_text)
         return is_reward_title
 
     def _detect_selected_slot(self, frame: np.ndarray) -> int | None:
