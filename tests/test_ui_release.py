@@ -37,6 +37,10 @@ class UIReleaseTests(unittest.TestCase):
         sold = patch.object(self.ui, "_ask_sold", return_value=[])
         sold.start()
         self.addCleanup(sold.stop)
+        # Trading Post removal: "No, not sold", with all of each listing.
+        removed = patch.object(self.ui, "_ask_removed", return_value=([], {}))
+        removed.start()
+        self.addCleanup(removed.stop)
         self.addCleanup(self.questions.stop)
 
     def wait_for(self, predicate, timeout=5):

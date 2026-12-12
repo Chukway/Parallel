@@ -58,6 +58,16 @@ and **Review rewards**. At the bottom, under the market status, are **Refresh WF
 **Load OCRs**. The two background scanners (**Void Fissure Scanning** and **Live Trade Scanning**)
 are checkboxes along the top. The log viewer is in **Settings**.
 
+## Trading Post
+
+Changing a quantity, price or visibility ticks the row and shows its name in bold gold italics until
+warframe.market has the change (the footer counts them as unsent). Nothing is sent until you press **Update selected**. Unsent changes
+stay through a refresh; one is dropped, with a notice, if that listing changed on the market first.
+
+**Delete** and **Delete selected** ask how many to take off each listing, whether you sold them or
+not. The rest stays listed, and the listing is deleted only when you remove all of it. **Cancel**
+removes nothing.
+
 *All screenshots below use made-up example data.*
 
 ## Item List

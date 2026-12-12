@@ -86,7 +86,7 @@ from PySide6.QtWidgets import (
 import config
 import name_prompt
 import tutorial
-from account_store import AccountStore, StoredListing
+from account_store import AccountStore, StoredListing, split_listing_key
 from themes import ACCENTS, DEFAULT_ACCENT, DEFAULT_THEME, THEMES, accent_swatch, build_palette, is_light
 from arcane_catalog import ArcaneCatalog, ArcaneStock, stock_key
 from pillar3_api import ranked_key
@@ -698,6 +698,7 @@ def _hotkey_choices() -> list[str]:
 
 class NumberEditor(QWidget):
     valueChanged = Signal(int)
+    userEdited = Signal(int)   # typed or stepped by the user, never set by the program
 
     def __init__(self, minimum: int, maximum: int, value: int):
         super().__init__()
@@ -719,12 +720,21 @@ class NumberEditor(QWidget):
             _refresh_themed_button(button)
         self.edit.setMinimumWidth(32)
         self.edit.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
-        self.minus.clicked.connect(lambda: self.setValue(self.value() - 1))
-        self.plus.clicked.connect(lambda: self.setValue(self.value() + 1))
+        self.minus.clicked.connect(lambda: self._step(-1))
+        self.plus.clicked.connect(lambda: self._step(1))
+        self.edit.textEdited.connect(self._typed)
         self.edit.editingFinished.connect(lambda: self.setValue(self.value()))
         layout.addWidget(self.minus)
         layout.addWidget(self.edit)
         layout.addWidget(self.plus)
+
+    def _step(self, delta: int):
+        self.setValue(self.value() + delta)
+        self.userEdited.emit(self.value())
+
+    def _typed(self, text: str):
+        if text.strip().isdigit():   # a cleared box mid-typing is not a value yet
+            self.userEdited.emit(self.value())
 
     def value(self) -> int:
         try:
@@ -4248,6 +4258,12 @@ def _ask_sold(parent, entries: list[tuple[str, str, int, int]]) -> list[tuple[st
     return ask_sold(parent, entries)
 
 
+def _ask_removed(parent, entries: list[tuple[str, str, int, int]]):
+    """Ask how many of each listing are being removed; None when cancelled."""
+    from trading_tools_ui import ask_removed   # imported late: it imports this module
+    return ask_removed(parent, entries)
+
+
 class ItemEditDialog(QDialog):
     """Add an item by hand, or fix the name/quantity of one the scanner got wrong."""
 
@@ -5757,6 +5773,10 @@ class Dashboard(QMainWindow):
         self.on_hotkeys_changed = on_hotkeys_changed
         self.on_ocr_changed = on_ocr_changed
         self.market_prices: dict[str, dict[str, int]] = {}
+        # Edits made in the listings table that warframe.market does not have yet:
+        # url -> {"price"/"quantity"/"visible": (value listed when edited, new value)}
+        self._unsent: dict[str, dict[str, tuple]] = {}
+        self._sent_urls: set[str] = set()
         self._background_busy = False
         self.log_stream = _install_log_capture()
         self.log_dialog: LogViewerDialog | None = None
@@ -5989,7 +6009,7 @@ class Dashboard(QMainWindow):
         delete_selected = _button("Delete selected", C_RED, "white")
         self.mode = QComboBox()
         self.mode.addItems(["Most Common", "Most Common -1", "Most Common -2", "Quicksell", "Lowest -1p", "Lowest +1p", "Lowest +2p", "Lowest +3p"])
-        self.mode.currentTextChanged.connect(self.apply_mode)
+        self.mode.currentTextChanged.connect(self._change_mode)
         preset_help = _button("Preset Help", C_BG3, C_TEXT)
         preset_help.clicked.connect(self._preset_help)
         all_btn.clicked.connect(lambda: self._set_all(True))
@@ -6129,6 +6149,9 @@ class Dashboard(QMainWindow):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        self._fit_bars()
+
+    def _fit_bars(self):
         for bar, left, right in getattr(self, "_responsive_bars", []):
             margins = bar.contentsMargins()
             needed = left.minimumSizeHint().width() + right.minimumSizeHint().width() + bar.spacing()
@@ -6359,9 +6382,93 @@ class Dashboard(QMainWindow):
     def _fail_buyer_search(self, message: str):
         self._notify(f"Buyer lookup failed: {message}", "error", 5000)
 
+    def _listed_value(self, url: str, field: str):
+        listing = self.store.listings.get(url)
+        if listing is None:
+            return None
+        if field == "price":
+            return max(config.MIN_LISTING_PRICE, listing.platinum)
+        if field == "quantity":
+            return max(1, listing.quantity)
+        return bool(listing.visible)
+
+    def _record_edit(self, url: str, field: str, value):
+        """The user changed a cell: remember it, tick the row and mark it as not sent."""
+        listed = self._listed_value(url, field)
+        if listed is None:
+            return
+        edits = self._unsent.setdefault(url, {})
+        # A price put back to the listed one is still a choice: the preset must not replace it.
+        if value == listed and field != "price":
+            edits.pop(field, None)
+        else:
+            edits[field] = (listed, value)
+        if not edits:
+            del self._unsent[url]
+        row = self._row_of(url)
+        if row is not None:
+            if url in self._unsent:
+                self.table.cellWidget(row, 0).setChecked(True)
+            self._mark_row(row, url)
+        self._update_selection_feedback()
+
+    def _row_of(self, url: str) -> int | None:
+        for row in range(self.table.rowCount()):
+            header = self.table.verticalHeaderItem(row)
+            if header is not None and header.text() == url:
+                return row
+        return None
+
+    def _unsent_changes(self, url: str) -> list[str]:
+        """What differs between a row and the market, in words."""
+        changes = []
+        for field, (_base, value) in self._unsent.get(url, {}).items():
+            listed = self._listed_value(url, field)
+            if value == listed:
+                continue
+            if field == "visible":
+                changes.append("visible" if value else "hidden")
+            else:
+                changes.append(f"{field} {listed} \u2192 {value}")
+        return changes
+
+    def _mark_row(self, row: int, url: str):
+        item = self.table.item(row, 1)
+        if item is None:
+            return
+        changes = self._unsent_changes(url)
+        font = item.font()
+        font.setItalic(bool(changes))
+        font.setBold(bool(changes))
+        item.setFont(font)
+        item.setData(Qt.ForegroundRole, QColor(C_GOLD) if changes else None)
+        item.setToolTip(
+            f"Not sent yet: {', '.join(changes)}. Press Update selected to send it." if changes else ""
+        )
+
+    def _settle_unsent(self) -> list[str]:
+        """Drop edits the market now has, or that no longer apply. Returns the names to warn about."""
+        outdated = []
+        for url in list(self._unsent):
+            edits = self._unsent[url]
+            for field, (base, value) in list(edits.items()):
+                listed = self._listed_value(url, field)
+                if listed == value and (value != base or url in self._sent_urls):
+                    del edits[field]
+                elif listed != base:
+                    # e.g. some sold since the edit: sending the old number would list them again.
+                    del edits[field]
+                    if listed is not None:
+                        outdated.append(f"{self.store.display_name(url)} ({field})")
+            if not edits:
+                del self._unsent[url]
+        return outdated
+
     def refresh_rows(self):
         self.store.load()
         rows = self.store.listed_rows()
+        outdated = self._settle_unsent()
+        ticked = {url for _row, url in self._selected_rows() if url in self._unsent}
         self.table.setUpdatesEnabled(False)
         try:
             self.table.setRowCount(0)
@@ -6369,7 +6476,7 @@ class Dashboard(QMainWindow):
                 row = self.table.rowCount()
                 self.table.insertRow(row)
                 use = _StyledCheckBox()
-                use.setChecked(False)
+                use.setChecked(listing.url_name in ticked)
                 use.toggled.connect(self._update_selection_feedback)
                 self.table.setCellWidget(row, 0, use)
                 self.table.setItem(row, 1, _table_item(listing.display_name))
@@ -6392,6 +6499,19 @@ class Dashboard(QMainWindow):
                 visible.addItem("hidden", False)
                 visible.setCurrentText("visible" if listing.visible else "hidden")
                 self.table.setCellWidget(row, 8, visible)
+                url = listing.url_name
+                edits = self._unsent.get(url, {})
+                if "quantity" in edits:
+                    qty.setValue(edits["quantity"][1])
+                if "price" in edits:
+                    price.setValue(edits["price"][1])
+                if "visible" in edits:
+                    visible.setCurrentText("visible" if edits["visible"][1] else "hidden")
+                qty.userEdited.connect(lambda value, url=url: self._record_edit(url, "quantity", value))
+                price.userEdited.connect(lambda value, url=url: self._record_edit(url, "price", value))
+                visible.activated.connect(
+                    lambda _index, url=url, box=visible: self._record_edit(url, "visible", bool(box.currentData()))
+                )
                 delete = _button("Delete", C_RED, "white")
                 delete.clicked.connect(lambda _checked=False, url=listing.url_name: self._delete_one(url))
                 self.table.setCellWidget(row, 9, delete)
@@ -6400,6 +6520,7 @@ class Dashboard(QMainWindow):
                 sort_key.setData(Qt.EditRole, 0)
                 sort_key.setData(Qt.UserRole, listing.url_name)
                 self.table.setItem(row, 10, sort_key)
+                self._mark_row(row, url)
         finally:
             self.table.setUpdatesEnabled(True)
             self.table.viewport().update()
@@ -6409,6 +6530,11 @@ class Dashboard(QMainWindow):
         if hasattr(self, "owned_inventory"):
             self.owned_inventory.reload()
             self.mastery_page.reload()
+        if outdated:
+            self._notify(
+                "These listings changed on warframe.market, so your unsent edit was dropped: "
+                + ", ".join(outdated), "warning", 8000,
+            )
 
     def _arcane_listings_changed(self, listing_map: dict):
         """The Arcanes tab changed the market listings: bring the Trading Post up to date."""
@@ -6526,7 +6652,10 @@ class Dashboard(QMainWindow):
             for row in range(self.table.rowCount())
         )
         total = self.table.rowCount()
-        self.selection_feedback.setText(f"{selected} of {total} selected")
+        unsent = sum(bool(self._unsent_changes(url)) for url in self._unsent)
+        note = f"  \u00b7  {unsent} unsent" if unsent else ""
+        self.selection_feedback.setText(f"{selected} of {total} selected{note}")
+        self._fit_bars()   # the longer label may no longer fit beside the buttons
 
     def _set_reward_enabled(self, value: bool):
         config.REWARD_PRICE_CHECK_ENABLED = bool(value)
@@ -6593,11 +6722,25 @@ class Dashboard(QMainWindow):
             self.table.viewport().update()
         self.summary.setText(msg)
 
+    def _change_mode(self, _mode: str = ""):
+        """Picking a price strategy replaces typed prices too: the user asked for the preset."""
+        for url in list(self._unsent):
+            self._unsent[url].pop("price", None)
+            if not self._unsent[url]:
+                del self._unsent[url]
+            row = self._row_of(url)
+            if row is not None:
+                self._mark_row(row, url)
+        self._update_selection_feedback()
+        self.apply_mode()
+
     def apply_mode(self):
         mode = self.mode.currentText()
         missing = False
         for row in range(self.table.rowCount()):
             url = self.table.verticalHeaderItem(row).text()
+            if "price" in self._unsent.get(url, {}):
+                continue
             info = self.market_prices.get(url)
             if not info:
                 missing = True
@@ -6672,7 +6815,7 @@ class Dashboard(QMainWindow):
         if not selected:
             self.summary.setText("No rows selected.")
             return
-        self._run_background(lambda: self.on_update_prices(selected, self._strategy()), reload_rows=True)
+        self._send_updates(selected)
 
     def _update_rows(self, rows: list[tuple[int, str]], summary_empty: str = "No rows selected."):
         selected = {}
@@ -6685,6 +6828,11 @@ class Dashboard(QMainWindow):
         if not selected:
             self.summary.setText(summary_empty)
             return
+        self._send_updates(selected)
+
+    def _send_updates(self, selected: dict):
+        if not self._background_busy:
+            self._sent_urls = set(selected)
         self._run_background(lambda: self.on_update_prices(selected, self._strategy()), reload_rows=True)
 
     def _set_all_visibility(self, visible: bool):
@@ -6712,6 +6860,7 @@ class Dashboard(QMainWindow):
             combo = self.table.cellWidget(row, 8)
             if combo is not None:
                 combo.setCurrentText(label)
+                self._record_edit(_url, "visible", visible)   # kept and marked if sending fails
         self._update_rows(rows, "No listings loaded.")
 
     def _strategy(self) -> str:
@@ -6747,6 +6896,7 @@ class Dashboard(QMainWindow):
         if reload_rows:
             self.market_prices.clear()
             self.refresh_rows()
+            self._sent_urls = set()
             self.preview_prices()
         if getattr(self, "_background_notify", True) or msg.startswith("ERROR:"):
             self._notify(msg, self._background_status(msg), 6000)
@@ -6778,12 +6928,14 @@ class Dashboard(QMainWindow):
             rows.append((row, header.text()))
         return rows
 
-    def _confirm_delete(self, title: str, text: str, urls: list[str] | None = None) -> tuple[bool, bool, dict]:
-        """Ask before deleting listings.
+    def _confirm_delete(self, title: str, text: str, urls: list[str] | None = None):
+        """Ask before removing from listings.
 
-        Returns (confirmed, also_forget_items, sales) where ``sales`` maps url -> (name, quantity, total
-        platinum) for the items the user says were sold.
+        Returns (confirmed, also_forget_items, sales, removed). ``sales`` maps url ->
+        (name, quantity, total platinum) for what was sold; ``removed`` maps url -> how
+        many to take off each listing, sold or not.
         """
+        cancelled = (False, False, {}, {})
         answer = QMessageBox.question(
             self,
             title,
@@ -6792,45 +6944,86 @@ class Dashboard(QMainWindow):
             QMessageBox.StandardButton.No,
         )
         if answer != QMessageBox.StandardButton.Yes:
-            return False, False, {}
+            return cancelled
         entries = []
         for url in urls or []:
             listing = self.store.listings.get(url)
             quantity = int(listing.quantity) if listing is not None else 1
             total = int(listing.platinum) * quantity if listing is not None else 0
             entries.append((url, self.store.display_name(url), quantity, total))
-        sold = _ask_sold(self, entries)
-        if sold:
-            return True, True, {slug: (name, qty, plat) for slug, name, qty, plat in sold}
+        picked = _ask_removed(self, entries)
+        if picked is None:
+            return cancelled
+        sold, removed = picked
+        sales = {slug: (name, qty, plat) for slug, name, qty, plat in sold}
+        if sales and all(url in sales for url in urls or []):
+            return True, True, sales, removed
         forget = QMessageBox.question(
             self,
             "Remove from Item List too?",
-            "Also remove these from the Item List?\n\n"
-            "Choose Yes if they were sold or you no longer have them. "
-            "Choose No to keep them in your item list.",
+            "Also take what was not sold off the Item List?\n\n"
+            "Choose Yes if you no longer have it. Choose No to keep it in your item list.\n"
+            "Parts that your listed sets need are kept either way.",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.Yes,
         )
-        return True, forget == QMessageBox.StandardButton.Yes, {}
+        return True, forget == QMessageBox.StandardButton.Yes, sales, removed
 
-    def _split_partial(self, urls: list[str], sales: dict | None) -> tuple[list[str], dict[str, int]]:
-        """Split urls into listings to delete and listings to lower (sold fewer than the listing holds)."""
+    def _split_partial(
+        self, urls: list[str], sales: dict | None, removed: dict[str, int] | None = None,
+    ) -> tuple[list[str], dict[str, int]]:
+        """Split urls into listings to delete and listings to lower (fewer removed than the listing holds)."""
         reduce: dict[str, int] = {}
         for url in urls:
             sale = (sales or {}).get(url)
+            count = sale[1] if sale else (removed or {}).get(url)
             listing = self.store.listings.get(url)
-            if sale and listing is not None and int(sale[1]) < int(listing.quantity):
-                reduce[url] = int(listing.quantity) - int(sale[1])
+            if count is not None and listing is not None and int(count) < int(listing.quantity):
+                reduce[url] = int(listing.quantity) - int(count)
         return [url for url in urls if url not in reduce], reduce
+
+    def _parts_needed_by_listed_sets(self, slug: str) -> int:
+        """How many of a part the Set listings still on the market are made of."""
+        needed = 0
+        for listing in list(self.store.listings.values()):
+            if not listing.slug.endswith("_set"):
+                continue
+            status = self.owned_inventory.catalog.status_for(listing.slug, {})
+            for part in (status.parts if status is not None else []):
+                if part.slug == slug:
+                    needed += int(part.needed) * int(listing.quantity)
+        return needed
+
+    def _take_off_item_list(self, url: str, count: int | None) -> tuple[int, int, int]:
+        """Take unsold, removed copies off the Item List (all of them when ``count`` is None).
+
+        Returns (rows removed, copies lowered, copies kept for listed sets).
+        """
+        slug = split_listing_key(url)[0]
+        item = self.store.items.get(slug)
+        if item is None:
+            return 0, 0, 0
+        owned = int(item.quantity)
+        wanted = 0 if count is None else max(0, owned - int(count))
+        left = max(wanted, min(owned, Dashboard._parts_needed_by_listed_sets(self, slug)))
+        if left <= 0:
+            return self.store.remove_items([slug]), 0, 0
+        if left < owned:
+            self.store.take_item_quantity(slug, owned - left)
+        return 0, owned - left, left - wanted
 
     def _delete_and_forget(
         self, delete: Callable[[], str], urls: list[str], forget: bool, sales: dict | None = None,
-        reduce: dict[str, int] | None = None,
+        reduce: dict[str, int] | None = None, removed: dict[str, int] | None = None,
     ) -> Callable[[], str]:
-        """Wrap a delete action so the items of deleted listings also leave the Item List.
+        """Wrap a delete action so what was removed also leaves the Item List.
 
         ``reduce`` maps url -> quantity to leave on the listing: those listings are lowered, not deleted.
+        Sold copies always leave the Item List; unsold ones only with ``forget``.
         """
+        sales = sales or {}
+        removed = removed or {}
+
         def take_parts(url: str, quantity: int):
             """A sold Set uses up its parts, so they leave the Item List too."""
             if url.endswith("_set"):
@@ -6838,6 +7031,7 @@ class Dashboard(QMainWindow):
 
         def action() -> str:
             notes = []
+            unsold: list[tuple[str, int | None]] = []   # taken off the Item List once listings are settled
             if reduce:
                 updates = {}
                 for url, remaining in reduce.items():
@@ -6847,30 +7041,43 @@ class Dashboard(QMainWindow):
                 notes.append(self.on_update_prices(updates, self._strategy()))
                 for url, remaining in reduce.items():
                     listing = self.store.listings.get(url)
-                    if (sales or {}).get(url) and listing is not None and int(listing.quantity) == remaining:
+                    if listing is None or int(listing.quantity) != remaining:
+                        continue   # the market was not lowered, so nothing else changes
+                    if url in sales:
                         name, quantity, platinum = sales[url]
                         self.store.add_sale(url, name, quantity, platinum, take_from_items=True)
                         take_parts(url, quantity)
+                    elif forget:
+                        unsold.append((url, removed.get(url)))
             message = delete() if urls else ""
             if notes:
                 message = " ".join(n for n in (*notes, message) if n)
-            if forget and urls:
-                # The delete refreshes the listings from the market, so anything no
-                # longer listed was really deleted.
-                gone = [url for url in urls if url not in self.store.listings]
-                for url in list(gone):
-                    if url in (sales or {}):   # only listings that really went are logged as sold
-                        name, quantity, platinum = sales[url]
-                        owned = int(self.store.items[url].quantity) if url in self.store.items else quantity
-                        if quantity < owned:   # sold only some: keep the rest on the Item List
-                            self.store.add_sale(url, name, quantity, platinum, take_from_items=True)
-                            gone.remove(url)
-                        else:
-                            self.store.add_sale(url, name, quantity, platinum)
-                        take_parts(url, quantity)
-                removed = self.store.remove_items(gone)
-                if removed:
-                    message += f" Removed {removed} from the Item List."
+            # The delete refreshes the listings from the market, so anything no
+            # longer listed was really deleted.
+            gone = [url for url in urls if url not in self.store.listings]
+            dropped = lowered = kept = 0
+            for url in gone:
+                if url in sales:   # only listings that really went are logged as sold
+                    name, quantity, platinum = sales[url]
+                    slug = split_listing_key(url)[0]
+                    owned = int(self.store.items[slug].quantity) if slug in self.store.items else quantity
+                    if quantity < owned:   # sold only some: keep the rest on the Item List
+                        self.store.add_sale(url, name, quantity, platinum, take_from_items=True)
+                    else:
+                        self.store.add_sale(url, name, quantity, platinum)
+                        dropped += self.store.remove_items([url])
+                    take_parts(url, quantity)
+                elif forget:
+                    unsold.append((url, removed.get(url)))
+            for url, count in unsold:
+                rows, copies, held = Dashboard._take_off_item_list(self, url, count)
+                dropped, lowered, kept = dropped + rows, lowered + copies, kept + held
+            if dropped:
+                message += f" Removed {dropped} from the Item List."
+            if lowered:
+                message += f" Took {lowered} off the Item List."
+            if kept:
+                message += f" Kept {kept} there for your listed sets."
             return message
         return action
 
@@ -6879,16 +7086,18 @@ class Dashboard(QMainWindow):
         if not selected:
             self.summary.setText("No rows selected.")
             return
-        confirmed, forget, sales = self._confirm_delete(
-            "Delete selected listings?",
-            f"This will permanently delete {len(selected)} selected warframe.market sell listing(s). Continue?",
+        confirmed, forget, sales, removed = self._confirm_delete(
+            "Remove from selected listings?",
+            f"Remove from {len(selected)} selected warframe.market sell listing(s)?\n\n"
+            "Next you choose how many to remove from each.",
             selected,
         )
         if not confirmed:
             return
-        to_delete, reduce = self._split_partial(selected, sales)
+        to_delete, reduce = self._split_partial(selected, sales, removed)
         self._run_background(
-            self._delete_and_forget(lambda: self.on_delete_listings(to_delete), to_delete, forget, sales, reduce),
+            self._delete_and_forget(
+                lambda: self.on_delete_listings(to_delete), to_delete, forget, sales, reduce, removed),
             reload_rows=True,
         )
 
@@ -6898,32 +7107,34 @@ class Dashboard(QMainWindow):
             self.summary.setText("No listings to delete.")
             return
         urls = list(self.store.listings)
-        confirmed, forget, sales = self._confirm_delete(
-            "Delete all listings?",
-            f"This will permanently delete all {count} current warframe.market sell listings. Continue?",
+        confirmed, forget, sales, removed = self._confirm_delete(
+            "Remove from all listings?",
+            f"Remove from all {count} current warframe.market sell listings?\n\n"
+            "Next you choose how many to remove from each.",
             urls,
         )
         if not confirmed:
             return
-        to_delete, reduce = self._split_partial(urls, sales)
+        to_delete, reduce = self._split_partial(urls, sales, removed)
         delete_action = self.on_delete_all_listings if not reduce else (lambda: self.on_delete_listings(to_delete))
         self._run_background(
-            self._delete_and_forget(delete_action, to_delete, forget, sales, reduce),
+            self._delete_and_forget(delete_action, to_delete, forget, sales, reduce, removed),
             reload_rows=True,
         )
 
     def _delete_one(self, url_name: str):
         display_name = self.store.display_name(url_name)
-        confirmed, forget, sales = self._confirm_delete(
-            "Delete listing?",
-            f"Permanently delete this warframe.market sell listing?\n\n{display_name}",
-            [url_name],
-        )
+        text = f"Remove from this warframe.market sell listing?\n\n{display_name}"
+        if self._unsent_changes(url_name):
+            text += (f"\n\nIt has an unsent change ({', '.join(self._unsent_changes(url_name))}). "
+                     "The next step counts from what is listed on warframe.market now.")
+        confirmed, forget, sales, removed = self._confirm_delete("Remove from listing?", text, [url_name])
         if not confirmed:
             return
-        to_delete, reduce = self._split_partial([url_name], sales)
+        to_delete, reduce = self._split_partial([url_name], sales, removed)
         self._run_background(
-            self._delete_and_forget(lambda: self.on_delete_listing(url_name), to_delete, forget, sales, reduce),
+            self._delete_and_forget(
+                lambda: self.on_delete_listing(url_name), to_delete, forget, sales, reduce, removed),
             reload_rows=True,
         )
 
