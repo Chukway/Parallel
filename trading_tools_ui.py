@@ -1719,16 +1719,25 @@ class SetCompareDialog(QDialog):
 # ── "was it sold?" prompt for manual removals ───────────────────────
 
 class SoldPromptDialog(QDialog):
-    """Asked when items are removed by hand: which of them were sold, and for how much?"""
+    """Asked when items are removed by hand: which of them were sold, and for how much?
 
-    def __init__(self, parent, entries: list[tuple[str, str, int, int]]):
+    With ``removing`` (Trading Post listings) the count applies to sold and unsold alike,
+    so the dialog can also be cancelled: closing it must not remove anything.
+    """
+
+    def __init__(self, parent, entries: list[tuple[str, str, int, int]], removing: bool = False):
         super().__init__(parent)
-        self.setWindowTitle("Was it sold?")
+        self.setWindowTitle("How many are you removing?" if removing else "Was it sold?")
         self.setMinimumWidth(760)
         self._entries = entries
+        self._removing = removing
         self.sold: list[tuple[str, str, int, int]] = []
+        self.counts: dict[str, int] = {}
         layout = QVBoxLayout(self)
         layout.addWidget(_muted(
+            "Say how many to take off each listing; the rest stays listed. If you sold them, leave Sold ticked "
+            "and enter the platinum you got (the total, not each; 0 if you don't remember)."
+            if removing else
             "Tick what was sold, say how many, and enter the platinum you got for them (the total, not each). "
             "If you sold only some, the rest stays on your Item List. Leave the platinum at 0 if you don't remember."
         ))
@@ -1762,15 +1771,30 @@ class SoldPromptDialog(QDialog):
         buttons = QHBoxLayout()
         no = _button("No, not sold", C_BG3, C_TEXT)
         yes = _button("Yes, add to Sales", C_GREEN, "white")
-        no.clicked.connect(self.reject)
+        no.clicked.connect(self._not_sold if removing else self.reject)
         yes.clicked.connect(self._accept)
         buttons.addStretch()
+        if removing:
+            cancel = _button("Cancel", C_BG3, C_TEXT)
+            cancel.clicked.connect(self.reject)
+            buttons.addWidget(cancel)
         buttons.addWidget(no)
         buttons.addWidget(yes)
         layout.addLayout(buttons)
 
+    def _not_sold(self):
+        self.sold = []
+        self._read_counts()
+        self.accept()
+
+    def _read_counts(self):
+        self.counts = {
+            entry[0]: int(self.table.cellWidget(row, 2).value()) for row, entry in enumerate(self._entries)
+        }
+
     def _accept(self):
         self.sold = []
+        self._read_counts()
         for row, (slug, name, quantity, _total) in enumerate(self._entries):
             box = self.table.cellWidget(row, 0)
             if isinstance(box, _StyledCheckBox) and box.isChecked():
@@ -1779,6 +1803,19 @@ class SoldPromptDialog(QDialog):
                     int(self.table.cellWidget(row, 3).value()),
                 ))
         self.accept()
+
+
+def ask_removed(parent, entries: list[tuple[str, str, int, int]]):
+    """Ask how many of each listing to remove, and which were sold.
+
+    Returns (sold rows as in ``ask_sold``, {slug: count removed}), or None when cancelled.
+    """
+    if not entries:
+        return [], {}
+    dialog = SoldPromptDialog(parent, entries, removing=True)
+    if dialog.exec() != QDialog.Accepted:
+        return None
+    return dialog.sold, dialog.counts
 
 
 def ask_sold(parent, entries: list[tuple[str, str, int, int]]) -> list[tuple[str, str, int, int]]:
