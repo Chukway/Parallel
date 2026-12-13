@@ -259,11 +259,58 @@ class RelicPickerHeadingTests(unittest.TestCase):
     def test_only_a_positive_relic_picker_heading_ends_the_rewards_screen(self):
         from reward_scanner import RewardScanner
         expected = {"voidfissurerewards": (False, True), "voidfissurerewaros": (False, True),
+                    "issurerewarus": (False, True), "rew": (False, False), "miss": (False, False),
                     "voidfissureiselectre": (True, False), "void": (False, False), "": (False, False)}
         for text, (picker, rewards) in expected.items():
             scanner = SimpleNamespace(_title_text_of=lambda image, text=text: text)
             self.assertEqual(RewardScanner._shows_relic_picker(scanner, None), picker, text)
             self.assertEqual(RewardScanner.heading_reads_rewards(scanner, None), rewards, text)
+
+
+class CardCountFromLabelTests(unittest.TestCase):
+    def test_label_positions_give_the_number_of_cards(self):
+        from reward_layout import card_count_from_labels
+        self.assertEqual(card_count_from_labels([0.01]), (1, 1))
+        self.assertEqual(card_count_from_labels([-0.5, 0.5]), (2, 2))
+        # Two neighbouring names read as one line are dropped by the caller; one card still shows the row is odd.
+        self.assertEqual(card_count_from_labels([-1.0]), (3, 1))
+        self.assertEqual(card_count_from_labels([-1.0, -0.0, 1.0, 1.0]), (3, 3))
+        self.assertEqual(card_count_from_labels([-1.5, -1.5, -0.5, 0.5, 1.49]), (4, 4))
+        self.assertEqual(card_count_from_labels([0.27, -1.8]), (0, 0))
+
+    def test_a_three_card_row_is_not_read_with_four_card_positions(self):
+        from reward_layout import card_rects_for
+        full = [(476 + i * 243, 223, 240, 240) for i in range(4)]
+        self.assertEqual([rect[0] for rect in card_rects_for(3, full)], [598, 840, 1084])
+        self.assertEqual([rect[0] for rect in card_rects_for(4, full)], [476, 719, 962, 1205])
+
+
+class LabelLayoutTests(unittest.TestCase):
+    def scanner(self, boxes):
+        from reward_scanner import RewardScanner
+        scanner = SimpleNamespace(
+            _ocr=SimpleNamespace(read_boxes=lambda band: boxes), _label_layout_settled=False,
+            _label_card_count=0, _reward_card_layout=None, _slot_ocr_cache={0: "stale"},
+            unresolved_by_slot={0: {}},
+        )
+        scanner._card_rects = lambda frame: RewardScanner._card_rects(scanner, frame)
+        return RewardScanner, scanner
+
+    def test_three_names_replace_the_four_card_fallback(self):
+        # Boxes are measured from the left edge of the four-card row (476 on a 1920 screen).
+        boxes = [(x - 80, x + 80, "Bronco Prime Barrel") for x in (241, 484, 727)]
+        cls, scanner = self.scanner(boxes)
+        frame = np.zeros((1080, 1920, 3), np.uint8)
+        cls._layout_from_labels(scanner, frame)
+        self.assertEqual(len(scanner._card_rects(frame)), 3)
+        self.assertEqual(scanner._slot_ocr_cache, {})
+        self.assertTrue(scanner._label_layout_settled)
+
+    def test_unreadable_names_keep_looking(self):
+        cls, scanner = self.scanner([])
+        cls._layout_from_labels(scanner, np.zeros((1080, 1920, 3), np.uint8))
+        self.assertIsNone(scanner._reward_card_layout)
+        self.assertFalse(scanner._label_layout_settled)
 
 
 class RewardLayoutGateTests(unittest.TestCase):

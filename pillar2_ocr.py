@@ -519,6 +519,16 @@ class RapidOCREngine:
             self._reader(frame, use_det=True, use_cls=False, use_rec=True)
         )
 
+    def read_boxes(self, frame: np.ndarray) -> list[tuple[float, float, str]]:
+        """Detected text lines as (left, right, text), for locating labels."""
+        output = self._reader(frame, use_det=True, use_cls=False, use_rec=True)
+        boxes = getattr(output, "boxes", None)
+        found = []
+        for box, text in zip(boxes if boxes is not None else [], getattr(output, "txts", None) or ()):
+            points = np.asarray(box)
+            found.append((float(points[:, 0].min()), float(points[:, 0].max()), str(text).strip()))
+        return found
+
     def read_batch(self, frames: list[np.ndarray], batch_size: int = 16) -> list[list[OCRResult]]:
         return [self.read(frame) for frame in frames]
 
@@ -1044,7 +1054,7 @@ def _ocr_worker_main(connection, backend: str):
 class OCRWorkerProxy:
     """Synchronous OCR methods backed by an isolated, restartable process."""
 
-    _METHODS = {"read", "read_batch", "read_regions", "read_whole"}
+    _METHODS = {"read", "read_batch", "read_boxes", "read_regions", "read_whole"}
     START_TIMEOUT_SECONDS = 300
     REQUEST_TIMEOUT_SECONDS = 120
 

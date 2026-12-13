@@ -17,7 +17,9 @@ from thefuzz import fuzz
 
 import config
 from name_aliases import aliases_for_account, normalize_alias_text
-from reward_layout import detect_reward_card_rects, RewardHeadingTemplate
+from reward_layout import (
+    card_count_from_labels, card_rects_for, detect_reward_card_rects, RewardHeadingTemplate,
+)
 from inventory_scanner import looks_like_label_text, preprocess_label_raw, preprocess_label_with_regions
 from pillar1_capture import FrameGrabber
 from pillar2_ocr import create_ocr_engine, FuzzyMatcher, ItemsCache, normalize_ocr_text
@@ -62,6 +64,12 @@ class RewardScanResult:
     items: list[RewardItem]
     scan_duration_seconds: float
     selected_slot: int | None = None
+    card_count: int = 0
+
+
+def _is_rewards_heading(text: str) -> bool:
+    """"Void Fissure/Rewards", allowing for OCR slips such as "rewaros" or "issure"."""
+    return len(text) >= 10 and fuzz.partial_ratio("fissurerew", text) >= 85
 
 
 @dataclass(frozen=True)
@@ -86,6 +94,8 @@ class RewardScanner:
         self._last_title_text = ""
         self._reward_heading_template = None
         self._reward_card_layout = None
+        self._label_card_count = 0
+        self._label_layout_settled = False
         # Cards that could not be named on this screen, by slot: what was read and
         # which names it could have been. Used to build the failed-pick review.
         self.unresolved_by_slot: dict[int, dict] = {}
@@ -108,7 +118,9 @@ class RewardScanner:
 
         slot_cells: list[tuple[int, tuple[int, int, int, int], np.ndarray]] = []
         frame_h, frame_w = frame.shape[:2]
-        for slot_idx, rect in enumerate(self._card_rects(frame)):
+        self._layout_from_labels(frame)
+        rects = self._card_rects(frame)
+        for slot_idx, rect in enumerate(rects):
             x, y, w, h = rect
             pad = _scaled_int(getattr(config, "REWARD_LABEL_X_PAD", 8), "x", frame)
             label_y = y + _scaled_int(getattr(config, "REWARD_LABEL_Y_OFFSET", 178), "y", frame)
@@ -302,7 +314,51 @@ class RewardScanner:
             items=items,
             scan_duration_seconds=duration,
             selected_slot=selected_slot,
+            card_count=len(rects),
         )
+
+    def _layout_from_labels(self, frame: np.ndarray) -> None:
+        """Count the cards from where their names are written.
+
+        The card borders are too faint on most backgrounds to count by, and a
+        wrong count puts every label crop across two cards.
+        """
+        if getattr(self, "_label_layout_settled", True) or not hasattr(self._ocr, "read_boxes"):
+            return
+        full = [_scaled_rect(rect, frame) for rect in getattr(config, "REWARD_CARD_RECTS", [])]
+        if len(full) < 2:
+            return
+        frame_h, frame_w = frame.shape[:2]
+        label_y = full[0][1] + _scaled_int(getattr(config, "REWARD_LABEL_Y_OFFSET", 178), "y", frame)
+        label_h = _scaled_int(getattr(config, "REWARD_LABEL_HEIGHT", 72), "y", frame)
+        left, right = max(0, full[0][0]), min(frame_w, full[-1][0] + full[-1][2])
+        band = frame[max(0, label_y):min(frame_h, label_y + label_h), left:right]
+        if not band.size:
+            return
+        try:
+            boxes = self._ocr.read_boxes(band)
+        except Exception as exc:
+            print(f"[Reward] Could not locate the card names: {exc}")
+            self._label_layout_settled = True
+            return
+        centers = [x + w / 2 for x, _, w, _ in full]
+        middle = (centers[0] + centers[-1]) / 2
+        step = (centers[-1] - centers[0]) / (len(centers) - 1)
+        # A line wider than a card is two neighbouring names read as one.
+        offsets = [
+            (left + (x1 + x2) / 2 - middle) / step
+            for x1, x2, text in boxes
+            if x2 - x1 <= step * 1.1 and sum(ch.isalpha() for ch in text) >= 4
+        ]
+        count, seen = card_count_from_labels(offsets)
+        if count > self._label_card_count:
+            previous = len(self._card_rects(frame))
+            self._reward_card_layout = (frame.shape[:2], tuple(card_rects_for(count, full)))
+            self._label_card_count = count
+            if previous != count:
+                self._slot_ocr_cache = {}
+                self.unresolved_by_slot = {}
+        self._label_layout_settled = bool(count) and count == self._label_card_count and seen >= count
 
     def reward_screen_present(self, frame: np.ndarray | None = None) -> bool:
         """Verify the reward layout and heading without item-name OCR."""
@@ -408,11 +464,13 @@ class RewardScanner:
 
     def heading_reads_rewards(self, frame: np.ndarray) -> bool:
         text = self._title_text_of(frame)
-        return "fissure" in text and "rew" in text   # OCR often misreads "rewards"
+        return _is_rewards_heading(text)
 
     def reset_session(self):
         self._reward_heading_template = None
         self._reward_card_layout = None
+        self._label_card_count = 0
+        self._label_layout_settled = False
         self.unresolved_by_slot = {}
 
     @staticmethod
@@ -521,7 +579,19 @@ class RewardScanner:
             str(getattr(result, "raw_text", "") or "") for result in results or []
         )))
         self._last_title_text = title_text
-        is_reward_title = "fissure" in title_text and "reward" in title_text
+        is_reward_title = _is_rewards_heading(title_text)
+        # On a bright background the gold filter can mangle the words; try the plain picture.
+        if not is_reward_title and len(title_text) >= 6 and "select" not in title_text:
+            try:
+                plain = _compact(normalize_ocr_text(" ".join(
+                    str(getattr(result, "raw_text", "") or "") for result in self._ocr.read(title_crop) or []
+                )))
+            except Exception as exc:
+                print(f"[Reward] Title OCR failed: {exc}")
+                plain = ""
+            if _is_rewards_heading(plain):
+                title_text = self._last_title_text = plain
+                is_reward_title = True
         retry_after = float("inf") if is_reward_title else time.monotonic() + 1.5
         self._reward_title_cache = (fingerprint, retry_after, is_reward_title, title_text)
         return is_reward_title

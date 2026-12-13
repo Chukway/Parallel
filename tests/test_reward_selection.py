@@ -192,6 +192,15 @@ class RewardTrackingTests(unittest.TestCase):
                 setattr(app, name, MethodType(method, app))
         return app
 
+    def test_a_corrected_card_count_drops_reads_from_the_old_slots(self):
+        app = self.app()
+        app._merge_reward_scan_result(SimpleNamespace(items=[], card_count=4))
+        app._reward_candidates_by_slot = {3: {"stale": {}}}
+        app._pending_reward_slot = 3
+        app._merge_reward_scan_result(SimpleNamespace(items=[], card_count=3))
+        self.assertEqual(app._reward_candidates_by_slot, {})
+        self.assertIsNone(app._pending_reward_slot)
+
     def run_monitor(self, selections, selection_screens=None, reward_rows=None, **final_options):
         app = self.app()
         reward_rows = rows() if reward_rows is None else reward_rows

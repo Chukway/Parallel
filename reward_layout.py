@@ -54,6 +54,37 @@ def detect_reward_card_rects(frame: np.ndarray, full_layout: list[tuple]) -> lis
     return max(candidates, key=lambda candidate: candidate[:2])[2]
 
 
+def card_rects_for(count: int, full_layout: list[tuple]) -> list[tuple]:
+    """Rects of a centered row of ``count`` cards, calibrated on the full row."""
+    width, height = full_layout[0][2:]
+    y = full_layout[0][1]
+    centers = [x + w / 2 for x, _, w, _ in full_layout]
+    center = (centers[0] + centers[-1]) / 2
+    step = (centers[-1] - centers[0]) / (len(centers) - 1)
+    return [(round(center + (i - (count - 1) / 2) * step - width / 2), y, width, height)
+            for i in range(count)]
+
+
+def card_count_from_labels(offsets: list[float]) -> tuple[int, int]:
+    """Card count implied by where the name labels sit, and how many cards were seen.
+
+    ``offsets`` are label centres measured from the screen centre in card widths.
+    One and three cards sit on whole steps, two and four on half steps.
+    Returns (0, 0) when no label is on a card position.
+    """
+    whole, half = set(), set()
+    for offset in offsets:
+        doubled = round(offset * 2)
+        if abs(offset - doubled / 2) > 0.12 or abs(doubled) > 3:
+            continue
+        (half if doubled % 2 else whole).add(doubled)
+    if not whole and not half:
+        return 0, 0
+    if len(half) > len(whole):
+        return (4 if max(abs(d) for d in half) > 1 else 2), len(half)
+    return (3 if max(abs(d) for d in whole) > 0 else 1), len(whole)
+
+
 class RewardHeadingTemplate:
     """Recognize the glyphs of a heading already confirmed by OCR this session."""
 

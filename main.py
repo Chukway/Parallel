@@ -1582,10 +1582,21 @@ class App:
         self._reward_screen_started_at = None
         self._reward_first_overlay_shown = False
         self._reward_candidates_by_slot = {}
+        self._reward_card_count = 0
 
     def _merge_reward_scan_result(self, result) -> tuple[list[dict], list[dict], tuple, bool]:
         if self._reward_session_started_at is None:
             self._reward_session_started_at = time.monotonic()
+
+        # A corrected card count renumbers the slots, so earlier reads no longer line up.
+        card_count = int(getattr(result, "card_count", 0) or 0)
+        previous_count = int(getattr(self, "_reward_card_count", 0) or 0)
+        if card_count and previous_count and card_count != previous_count:
+            self._reward_candidates_by_slot = {}
+            self._pending_reward_pick = None
+            self._pending_reward_slot = None
+        if card_count:
+            self._reward_card_count = card_count
 
         for item in result.items:
             row = self._reward_row_without_price(item)
